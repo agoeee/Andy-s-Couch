@@ -251,6 +251,34 @@ public partial class MainWindow : Window
         {
             App.Log(ex);
         }
+
+        // Store apps: their own wide tile banner and tile colour, like Android TV banners.
+        var storeTiles = appTiles.Where(t => t.App!.IsStoreApp).ToList();
+        var banners = await Task.Run(() =>
+        {
+            var found = new List<(TileVm tile, Color? color, BitmapSource? banner, BitmapSource? square)>();
+            foreach (var t in storeTiles)
+            {
+                StoreTileArt? tileArt;
+                try { tileArt = StoreTiles.TryGet(t.App!.Id); }
+                catch (Exception ex) { App.Log(ex); continue; }
+                if (tileArt is null) continue;
+
+                Color? color = tileArt.BackgroundColor is null ? null : ParseColor(tileArt.BackgroundColor);
+                var banner = tileArt.WideLogoPath is null ? null : LoadImageFile(tileArt.WideLogoPath, 300);
+                var square = tileArt.SquareLogoPath is null ? null : LoadImageFile(tileArt.SquareLogoPath, 256);
+                found.Add((t, color, banner, square));
+            }
+            return found;
+        });
+        if (generation != _loadGeneration) return;
+        foreach (var (tile, color, banner, square) in banners)
+        {
+            if (color is not null) tile.SetFill(color.Value);
+            if (banner is not null) tile.Banner = banner;
+            else if (tile.Icon is null && square is not null) tile.Icon = square;
+        }
+        if (_focused is not null) UpdateHero(_focused);
     }
 
     static BitmapSource? LoadImageFile(string path, int decodeHeight)
@@ -298,7 +326,7 @@ public partial class MainWindow : Window
         HeroTitle.Text = tile.Title;
         HeroSubtitle.Text = tile.Subtitle;
         HeroArt.Source = tile.Art;
-        HeroBackdrop.Source = tile.Art ?? tile.Icon;
+        HeroBackdrop.Source = tile.Art ?? tile.Banner ?? tile.Icon;
         var c = tile.Accent;
         GlowStop.Color = Color.FromArgb(0x60, c.R, c.G, c.B);
     }

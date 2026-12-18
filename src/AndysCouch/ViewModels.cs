@@ -73,15 +73,39 @@ public sealed class TileVm : Observable
         }
     }
 
+    ImageSource? _banner;
+    /// <summary>The wide tile logo a Store app ships with. When present it fills the tile instead of icon + name.</summary>
+    public ImageSource? Banner
+    {
+        get => _banner;
+        set
+        {
+            Set(ref _banner, value);
+            Raise(nameof(BannerVisibility));
+            Raise(nameof(IconVisibility));
+            Raise(nameof(AppLabelVisibility));
+        }
+    }
+
+    /// <summary>Uses the app's own tile colour as the background.</summary>
+    public void SetFill(Color color)
+    {
+        var b = new SolidColorBrush(color);
+        b.Freeze();
+        Fill = b;
+    }
+
     bool _isFocused;
     public bool IsFocused { get => _isFocused; set => Set(ref _isFocused, value); }
 
     bool IsAppTile => Kind is TileKind.PinnedApp or TileKind.App;
 
-    public Visibility IconVisibility => IsAppTile && _icon is not null ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility BannerVisibility => _banner is not null ? Visibility.Visible : Visibility.Collapsed;
 
-    /// <summary>App tiles show their name in the bottom corner.</summary>
-    public Visibility AppLabelVisibility => IsAppTile ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility IconVisibility => IsAppTile && _icon is not null && _banner is null ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>App tiles without a banner show their name in the bottom corner.</summary>
+    public Visibility AppLabelVisibility => IsAppTile && _banner is null ? Visibility.Visible : Visibility.Collapsed;
 
     /// <summary>Games without box art (and the setup tile) show their name in the middle.</summary>
     public Visibility CenterLabelVisibility => !IsAppTile && _art is null ? Visibility.Visible : Visibility.Collapsed;

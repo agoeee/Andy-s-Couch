@@ -147,5 +147,54 @@ Eq(3, store.Load().PinnedApps.Count, "broken file -> defaults");
 Eq(true, File.Exists(store.Path + ".bak"), "broken file backed up");
 Directory.Delete(tmp, true);
 
+// ---------- StoreManifest ----------
+Eq(("4DF9E0F8.Netflix_mcm4njqhnhss8", "Netflix.App"), StoreManifest.SplitAumid("4DF9E0F8.Netflix_mcm4njqhnhss8!Netflix.App")!.Value, "split aumid");
+Eq(true, StoreManifest.SplitAumid(@"C:\x\y.exe") is null, "desktop path is not aumid");
+Eq("#E50914", StoreManifest.NormalizeColor("#e50914"), "hex color");
+Eq("#FFFFFF", StoreManifest.NormalizeColor("#fff"), "short hex");
+Eq<string?>(null, StoreManifest.NormalizeColor("transparent"), "transparent");
+
+const string manifest = """
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10">
+  <Applications>
+    <Application Id="Other"><uap:VisualElements Square150x150Logo="Assets\Other.png" BackgroundColor="#000000" /></Application>
+    <Application Id="Netflix.App">
+      <uap:VisualElements DisplayName="Netflix" Square150x150Logo="Assets\Square150x150Logo.png"
+                          Square44x44Logo="Assets\Square44x44Logo.png" BackgroundColor="#E50914">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+</Package>
+""";
+var tileInfo = StoreManifest.ParseTile(manifest, "Netflix.App");
+Eq(@"Assets\Wide310x150Logo.png", tileInfo?.WideLogo, "wide logo");
+Eq(@"Assets\Square150x150Logo.png", tileInfo?.SquareLogo, "square logo");
+Eq("#E50914", tileInfo?.BackgroundColor, "tile color");
+Eq<string?>(null, StoreManifest.ParseTile(manifest, "Other")?.WideLogo, "app without wide logo");
+Eq(true, StoreManifest.ParseTile(manifest, "Missing") is null, "unknown app id");
+Eq(true, StoreManifest.ParseTile("not xml", "x") is null, "bad xml");
+
+var pkg = Path.Combine(Path.GetTempPath(), "couchpkg_" + Guid.NewGuid().ToString("N"));
+var main = Path.Combine(pkg, "main"); var res = Path.Combine(pkg, "res");
+Directory.CreateDirectory(Path.Combine(main, "Assets"));
+Directory.CreateDirectory(Path.Combine(res, "Assets", "scale-400"));
+foreach (var f in new[] { "Wide310x150Logo.scale-100.png", "Wide310x150Logo.scale-200.png",
+                          "Wide310x150Logo.scale-200_contrast-black.png", "Wide310x150LogoOld.png",
+                          "Square44x44Logo.targetsize-256.png" })
+    File.WriteAllText(Path.Combine(main, "Assets", f), "");
+File.WriteAllText(Path.Combine(res, "Assets", "scale-400", "Wide310x150Logo.png"), "");
+var roots = new[] { main, res };
+Eq(Path.Combine(res, "Assets", "scale-400", "Wide310x150Logo.png"),
+   StoreManifest.ResolveAsset(roots, @"Assets\Wide310x150Logo.png"), "picks sharpest across packages");
+Eq(Path.Combine(main, "Assets", "Wide310x150Logo.scale-200.png"),
+   StoreManifest.ResolveAsset(new[] { main }, @"Assets\Wide310x150Logo.png"), "skips high contrast");
+Eq(Path.Combine(main, "Assets", "Square44x44Logo.targetsize-256.png"),
+   StoreManifest.ResolveAsset(roots, @"Assets\Square44x44Logo.png"), "targetsize as last resort");
+Eq<string?>(null, StoreManifest.ResolveAsset(roots, @"Assets\Nope.png"), "missing asset");
+Directory.Delete(pkg, true);
+
 Console.WriteLine($"{passed} passed, {failed} failed");
 return failed == 0 ? 0 : 1;

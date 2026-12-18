@@ -88,5 +88,6 @@ tests/AndysCouch.Tests    Tests for Core
 ```
 
 - Apps come from `shell:AppsFolder` (the same list `Get-StartApps` shows), so nothing needs looking up by hand.
+- App tiles use each app's own artwork. Store apps (Netflix, Disney+, Plex from the Store) show the wide tile banner and tile color from their package's `AppxManifest.xml`, picking the sharpest image the package has. Desktop apps show their full-size Windows icon.
 - Store apps are started with `IApplicationActivationManager`. That returns the process ID, so the couch knows when the app closes.
 - The controller is read with XInput, which works while another app is in front. That's what makes View + Start work from inside a game.

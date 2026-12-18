@@ -33,6 +33,12 @@
 
                 <Border CornerRadius="14" Background="{Binding Fill}" />
 
+                <Image Source="{Binding Banner}"
+                       Stretch="Uniform"
+                       Margin="6"
+                       RenderOptions.BitmapScalingMode="HighQuality"
+                       Visibility="{Binding BannerVisibility}" />
+
                 <Image Source="{Binding Icon}"
                        Width="{Binding IconSize}" Height="{Binding IconSize}"
                        HorizontalAlignment="Center" VerticalAlignment="Center"
