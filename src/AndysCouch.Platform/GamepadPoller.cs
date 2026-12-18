@@ -27,11 +27,15 @@ public sealed class GamepadPoller : IDisposable
     public bool Available { get; private set; } = true;
 
     readonly Func<PadState>? _extra;
+    readonly Func<bool>? _extraConnected;
+    bool _xinputConnected;
 
     /// <param name="extra">Other controllers to merge in, e.g. PlayStation and Switch pads read through Raw Input.</param>
-    public GamepadPoller(Func<PadState>? extra = null)
+    /// <param name="extraConnected">Whether any of those are plugged in. Without any controller the loop slows down.</param>
+    public GamepadPoller(Func<PadState>? extra = null, Func<bool>? extraConnected = null)
     {
         _extra = extra;
+        _extraConnected = extraConnected;
         _thread = new Thread(Loop) { IsBackground = true, Name = "AndysCouch gamepad" };
         _thread.Start();
     }
@@ -63,12 +67,14 @@ public sealed class GamepadPoller : IDisposable
             foreach (var a in _repeater.Update(combined, now))
                 Action?.Invoke(a);
 
-            Thread.Sleep(16);
+            bool connected = _xinputConnected || (_extra is not null && _extraConnected?.Invoke() != false);
+            Thread.Sleep(connected ? 16 : 200);
         }
     }
 
     PadState ReadAll(TimeSpan now)
     {
+        _xinputConnected = false;
         bool up = false, down = false, left = false, right = false, a = false, b = false, start = false, view = false;
         for (uint i = 0; i < 4; i++)
         {
@@ -79,6 +85,7 @@ public sealed class GamepadPoller : IDisposable
                 _nextCheckDisconnected[i] = now + TimeSpan.FromSeconds(2);
                 continue;
             }
+            _xinputConnected = true;
             var g = st.Gamepad;
             var btn = g.wButtons;
             up |= (btn & DPAD_UP) != 0 || g.sThumbLY > StickThreshold;

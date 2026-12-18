@@ -32,8 +32,11 @@ public sealed class InputRepeater
     TimeSpan? _comboSince;
     bool _comboFired;
 
-    public List<PadAction> Update(PadState s, TimeSpan now)
+    public IReadOnlyList<PadAction> Update(PadState s, TimeSpan now)
     {
+        // Nothing held now or last time, which is nearly always: nothing to do.
+        if (s == default && _prev == default) return Array.Empty<PadAction>();
+
         var actions = new List<PadAction>();
 
         bool comboHeld = s.View && s.Start;

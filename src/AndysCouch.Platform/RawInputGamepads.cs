@@ -20,7 +20,7 @@ public sealed class RawInputGamepads : IDisposable
     const uint RID_INPUT = 0x10000003;
     const uint RIDI_PREPARSEDDATA = 0x20000005, RIDI_DEVICENAME = 0x20000007, RIDI_DEVICEINFO = 0x2000000b;
     const uint RIM_TYPEHID = 2;
-    const int GIDC_REMOVAL = 2;
+    const int GIDC_ARRIVAL = 1, GIDC_REMOVAL = 2;
     const int HIDP_STATUS_SUCCESS = 0x00110000;
     const int HidP_Input = 0;
 
@@ -67,12 +67,27 @@ public sealed class RawInputGamepads : IDisposable
         }
     }
 
+    /// <summary>Whether any controller this class reads is plugged in. Windows announces them all after <see cref="Register"/>.</summary>
+    public bool AnyConnected
+    {
+        get
+        {
+            lock (_lock)
+            {
+                foreach (var d in _devices.Values)
+                    if (!d.Ignore) return true;
+                return false;
+            }
+        }
+    }
+
     /// <summary>Feed window messages here. Never marks them handled, so Windows still does its own cleanup.</summary>
     public void Handle(int msg, IntPtr wParam, IntPtr lParam)
     {
         try
         {
             if (msg == WM_INPUT) OnInput(lParam);
+            else if (msg == WM_INPUT_DEVICE_CHANGE && wParam.ToInt32() == GIDC_ARRIVAL) GetDevice(lParam);
             else if (msg == WM_INPUT_DEVICE_CHANGE && wParam.ToInt32() == GIDC_REMOVAL) Remove(lParam);
         }
         catch (Exception) { /* a bad report must never take the couch down */ }

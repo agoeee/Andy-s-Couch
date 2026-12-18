@@ -7,8 +7,9 @@ namespace AndysCouch.Platform;
 public static class WindowFocus
 {
     /// <summary>
-    /// Brings a window to the front even when another app has focus. Windows normally blocks this,
-    /// so it borrows the foreground thread's input queue and taps Alt, the usual workaround.
+    /// Brings a window to the front even when another app has focus. Windows normally blocks this, so it
+    /// borrows the foreground thread's input queue and, only if that isn't enough, taps Alt. The app in
+    /// front sees that tap too, and it can open a menu there.
     /// </summary>
     public static void Bring(IntPtr hwnd)
     {
@@ -22,6 +23,10 @@ public static class WindowFocus
         bool attached = fgThread != 0 && fgThread != myThread && Native.AttachThreadInput(myThread, fgThread, true);
         try
         {
+            Native.BringWindowToTop(hwnd);
+            Native.SetForegroundWindow(hwnd);
+            if (Native.GetForegroundWindow() == hwnd) return;
+
             Native.keybd_event(Native.VK_MENU, 0, 0, UIntPtr.Zero);
             Native.keybd_event(Native.VK_MENU, 0, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
             Native.BringWindowToTop(hwnd);

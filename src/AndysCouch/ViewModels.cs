@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Media;
 using AndysCouch.Core;
+using AndysCouch.Platform;
 
 namespace AndysCouch;
 
@@ -36,6 +37,23 @@ public sealed class TileVm : Observable
     public int Col { get; set; }
 
     public AppEntry? App { get; init; }
+
+    WindowTarget? _target;
+    bool _targetKnown;
+    /// <summary>How to recognise the app's windows. Null for games, and for apps Windows can't identify.</summary>
+    public WindowTarget? Target
+    {
+        get
+        {
+            if (!_targetKnown)
+            {
+                _target = App is null ? null : Launcher.TargetFor(App);
+                _targetKnown = true;
+            }
+            return _target;
+        }
+    }
+
     public PinnedApp? Pin { get; init; }
     public RomEntry? Rom { get; init; }
     public GameSystem? System { get; init; }
@@ -97,6 +115,21 @@ public sealed class TileVm : Observable
 
     bool _isFocused;
     public bool IsFocused { get => _isFocused; set => Set(ref _isFocused, value); }
+
+    bool _isOpen;
+    /// <summary>The app has a window open, so selecting the tile goes back to it.</summary>
+    public bool IsOpen
+    {
+        get => _isOpen;
+        set
+        {
+            if (_isOpen == value) return;
+            Set(ref _isOpen, value);
+            Raise(nameof(OpenNoteVisibility));
+        }
+    }
+
+    public Visibility OpenNoteVisibility => _isOpen ? Visibility.Visible : Visibility.Collapsed;
 
     bool IsAppTile => Kind is TileKind.PinnedApp or TileKind.App;
 

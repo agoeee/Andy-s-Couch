@@ -35,6 +35,8 @@ public partial class MainWindow : Window
     LaunchSession? _session;
     OverlayWindow? _overlay;
     readonly DispatcherTimer _watch = new() { Interval = TimeSpan.FromMilliseconds(150) };
+    readonly DispatcherTimer _openApps = new() { Interval = TimeSpan.FromSeconds(1) };
+    bool _checkingOpenApps;
     int _cursorX, _cursorY;
     bool _cursorKnown;
     bool _launching;
@@ -45,8 +47,21 @@ public partial class MainWindow : Window
     static readonly TimeSpan LaunchTimeout = TimeSpan.FromSeconds(25);
     /// <summary>How long a full screen app gets to redraw behind the couch before it's shown.</summary>
     static readonly TimeSpan NewAppSettle = TimeSpan.FromSeconds(1), RunningAppSettle = TimeSpan.FromMilliseconds(250);
+    /// <summary>Longer than any splash screen takes to hand over to the real window.</summary>
+    static readonly TimeSpan HiddenTooLong = TimeSpan.FromSeconds(5);
     Dictionary<string, List<RomEntry>> _romsBySystem = new();
     int _loadGeneration;
+    /// <summary>The first app list, started before the window exists because it's the slowest part of starting up.</summary>
+    Task<List<AppEntry>>? _firstApps;
+    DateTime? _hiddenSince;
+    IntPtr _overlayHwnd;
+    readonly AppAudio _audio = new(System.IO.Path.Combine(ConfigStore.DefaultDataFolder, "muted.txt"));
+    Task _audioUpdate = Task.CompletedTask;
+    IntPtr _audioFront;
+    DateTime _audioAt;
+    /// <summary>An app whose window just closed by itself, in case it's only being replaced by a new one.</summary>
+    LaunchSession? _justClosed;
+    DateTime _justClosedAt;
 
     readonly List<SettingsItem> _settings = new();
     int _settingsIndex;
@@ -55,6 +70,7 @@ public partial class MainWindow : Window
 
     public MainWindow()
     {
+        _firstApps = SafeGetAppsAsync();
         InitializeComponent();
         _config = _store.Load();
         _clock.Tick += (_, _) => UpdateClock();
@@ -79,14 +95,17 @@ public partial class MainWindow : Window
             Debug.WriteLine("Raw Input registration failed; only Xbox controllers will work.");
 
         var rawPads = _rawPads;
-        _gamepad = new GamepadPoller(() => rawPads.Current);
+        _gamepad = new GamepadPoller(() => rawPads.Current, () => rawPads.AnyConnected);
         _gamepad.Action += a => Dispatcher.InvokeAsync(() => OnPadAction(a));
 
         _overlay = new OverlayWindow();
         _overlay.BackToCouch += BackToCouch;
+        _overlayHwnd = new System.Windows.Interop.WindowInteropHelper(_overlay).EnsureHandle();
         _overlay.CloseApp += () => { if (_session is { } s) _ = CloseSessionAsync(s); };
         _watch.Tick += Watch_Tick;
         _watch.Start();
+        _openApps.Tick += (_, _) => _ = UpdateOpenNotesAsync();
+        _openApps.Start();
 
         UpdateClock();
         _clock.Start();
@@ -99,6 +118,9 @@ public partial class MainWindow : Window
     {
         GlobalHotkey.Unregister(_hwnd, HomeHotkeyId);
         _watch.Stop();
+        try { if (_audioUpdate.Wait(3000)) Task.Run(_audio.Release).Wait(3000); }
+        catch (AggregateException ex) { App.Log(ex); }
+        _openApps.Stop();
         _overlay?.Close();
         _gamepad?.Dispose();
         _rawPads?.Dispose();
@@ -134,7 +156,8 @@ public partial class MainWindow : Window
         int generation = ++_loadGeneration;
         LoadingText.Visibility = Visibility.Visible;
 
-        var appsTask = SafeGetAppsAsync();
+        var appsTask = _firstApps ?? SafeGetAppsAsync();
+        _firstApps = null;
         var gamesTask = Task.Run(() => _config.Systems.ToDictionary(s => s.Id, RomScanner.Scan));
         await Task.WhenAll(appsTask, gamesTask);
         if (generation != _loadGeneration) return;
@@ -149,7 +172,7 @@ public partial class MainWindow : Window
         var pinnedIds = new HashSet<string>();
         foreach (var pin in _config.PinnedApps)
         {
-            var match = AppMatcher.FindBest(pin, installed);
+            var match = AppMatcher.Resolve(pin, installed);
             if (match is not null) pinnedIds.Add(match.Id);
             appsRow.Tiles.Add(new TileVm
             {
@@ -159,6 +182,8 @@ public partial class MainWindow : Window
                 Width = 288, Height = 162,
                 Accent = ParseColor(pin.Color),
                 App = match, Pin = pin,
+                // Websites have no Windows icon, so App.xaml can hold a drawing for them.
+                Icon = match is { IsWebsite: true } ? TryFindResource("Icon:" + pin.Name) as ImageSource : null,
             });
         }
         rows.Add(appsRow);
@@ -230,8 +255,31 @@ public partial class MainWindow : Window
         _nav.SetRows(rows.Select(r => r.Tiles.Count).ToList());
         LoadingText.Visibility = Visibility.Collapsed;
         await Dispatcher.InvokeAsync(ApplyFocus, DispatcherPriority.Loaded);
+        _ = UpdateOpenNotesAsync();
 
         await LoadImagesAsync(rows, generation);
+    }
+
+    /// <summary>Puts the "Still open" note on the tiles of apps that have a window open. Does nothing while the couch is hidden.</summary>
+    async Task UpdateOpenNotesAsync()
+    {
+        if (_checkingOpenApps || WindowState == WindowState.Minimized) return;
+        _checkingOpenApps = true;
+        try
+        {
+            var tiles = _rows.SelectMany(r => r.Tiles).Where(t => t.App is not null).ToList();
+            var open = await Task.Run(() =>
+            {
+                var apps = AppWindows.OpenApps();
+                return tiles.Where(t => t.Target is { } target && AppWindows.IsIn(apps, target)).ToHashSet();
+            });
+            foreach (var t in tiles) t.IsOpen = open.Contains(t);
+        }
+        catch (Exception ex)
+        {
+            App.Log(ex);
+        }
+        finally { _checkingOpenApps = false; }
     }
 
     async Task<List<AppEntry>> SafeGetAppsAsync()
@@ -246,71 +294,67 @@ public partial class MainWindow : Window
 
     async Task LoadImagesAsync(List<RowVm> rows, int generation)
     {
-        var tiles = rows.SelectMany(r => r.Tiles).ToList();
-
-        // Box art from disk.
-        var games = tiles.Where(t => t.Kind == TileKind.Game).ToList();
-        var art = await Task.Run(() =>
-        {
-            var found = new List<(TileVm tile, BitmapSource img)>();
-            foreach (var t in games)
-            {
-                var path = _boxArt.FindLocalArt(t.System!, t.Rom!);
-                var img = path is null ? null : LoadImageFile(path, 500);
-                if (img is not null) found.Add((t, img));
-            }
-            return found;
-        });
-        if (generation != _loadGeneration) return;
-        foreach (var (tile, img) in art) tile.Art = img;
-        if (_focused is not null) UpdateHero(_focused);
-
-        // App icons from Windows.
+        var tiles = rows.SelectMany(r => r.Tiles).ToList(); // pinned apps first
         var appTiles = tiles.Where(t => t.App is not null).ToList();
+        var cancel = new CancellationTokenSource(); // not disposed: callbacks may still use it after this returns
+
+        // Each picture goes on its tile as soon as it's ready, instead of waiting for the slowest one.
+        void Show(TileVm tile, Action<TileVm> apply) => Dispatcher.InvokeAsync(() =>
+        {
+            if (generation != _loadGeneration) { cancel.Cancel(); return; }
+            apply(tile);
+            if (tile == _focused) UpdateHero(tile);
+        }, DispatcherPriority.Background);
+
         try
         {
-            var icons = await AppsFolder.GetIconsAsync(appTiles.Select(t => t.App!.Id));
-            if (generation != _loadGeneration) return;
-            foreach (var t in appTiles)
-                if (icons.TryGetValue(t.App!.Id, out var px))
+            await Task.WhenAll(LoadBoxArtAsync(), LoadIconsAsync(), LoadStoreArtAsync());
+        }
+        catch (OperationCanceledException) { return; }
+        catch (Exception ex) { App.Log(ex); }
+
+        Task LoadBoxArtAsync() => ForEachAsync(tiles.Where(t => t.Kind == TileKind.Game), t =>
+        {
+            var path = _boxArt.FindLocalArt(t.System!, t.Rom!);
+            if (path is not null && LoadImageFile(path, 500) is { } img) Show(t, x => x.Art = img);
+        });
+
+        // App icons from Windows. Tiles in the All apps row are smaller, so they need far fewer pixels.
+        Task LoadIconsAsync()
+        {
+            var byId = appTiles.Where(t => !t.App!.IsWebsite).ToLookup(t => t.App!.Id);
+            return AppsFolder.LoadIconsAsync(
+                byId.Select(g => (g.Key, g.Any(t => t.Kind == TileKind.PinnedApp) ? 256 : 128)),
+                (id, px) =>
                 {
                     var bmp = BitmapSource.Create(px.Width, px.Height, 96, 96, PixelFormats.Pbgra32, null, px.Pixels, px.Stride);
                     bmp.Freeze();
-                    t.Icon = bmp;
-                }
-        }
-        catch (Exception ex)
-        {
-            App.Log(ex);
+                    foreach (var t in byId[id]) Show(t, x => x.Icon = bmp);
+                }, cancel.Token);
         }
 
         // Store apps: their own wide tile banner and tile colour, like Android TV banners.
-        var storeTiles = appTiles.Where(t => t.App!.IsStoreApp).ToList();
-        var banners = await Task.Run(() =>
+        Task LoadStoreArtAsync() => ForEachAsync(appTiles.Where(t => t.App!.IsStoreApp), t =>
         {
-            var found = new List<(TileVm tile, Color? color, BitmapSource? banner, BitmapSource? square)>();
-            foreach (var t in storeTiles)
+            var art = StoreTiles.TryGet(t.App!.Id);
+            if (art is null) return;
+            Color? color = art.BackgroundColor is null ? null : ParseColor(art.BackgroundColor);
+            var banner = art.WideLogoPath is null ? null : LoadImageFile(art.WideLogoPath, 300);
+            var square = banner is not null || art.SquareLogoPath is null ? null : LoadImageFile(art.SquareLogoPath, 256);
+            Show(t, x =>
             {
-                StoreTileArt? tileArt;
-                try { tileArt = StoreTiles.TryGet(t.App!.Id); }
-                catch (Exception ex) { App.Log(ex); continue; }
-                if (tileArt is null) continue;
-
-                Color? color = tileArt.BackgroundColor is null ? null : ParseColor(tileArt.BackgroundColor);
-                var banner = tileArt.WideLogoPath is null ? null : LoadImageFile(tileArt.WideLogoPath, 300);
-                var square = tileArt.SquareLogoPath is null ? null : LoadImageFile(tileArt.SquareLogoPath, 256);
-                found.Add((t, color, banner, square));
-            }
-            return found;
+                if (color is not null) x.SetFill(color.Value);
+                if (banner is not null) x.Banner = banner;
+                else x.Icon ??= square; // the Windows icon replaces this if there is one
+            });
         });
-        if (generation != _loadGeneration) return;
-        foreach (var (tile, color, banner, square) in banners)
-        {
-            if (color is not null) tile.SetFill(color.Value);
-            if (banner is not null) tile.Banner = banner;
-            else if (tile.Icon is null && square is not null) tile.Icon = square;
-        }
-        if (_focused is not null) UpdateHero(_focused);
+
+        Task ForEachAsync(IEnumerable<TileVm> items, Action<TileVm> load) => Task.Run(() =>
+            Parallel.ForEach(items, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancel.Token }, t =>
+            {
+                try { load(t); }
+                catch (Exception ex) { App.Log(ex); }
+            }));
     }
 
     static BitmapSource? LoadImageFile(string path, int decodeHeight)
@@ -376,9 +420,15 @@ public partial class MainWindow : Window
             return;
         }
 
-        var tiles = FindChild<ItemsControl>(rowContainer, "Tiles");
-        if (tiles?.ItemContainerGenerator.ContainerFromIndex(_nav.Col) is FrameworkElement tile)
-            tile.BringIntoView(new Rect(-60, 0, tile.ActualWidth + 120, tile.ActualHeight));
+        // Tiles off screen don't exist until scrolled to, so work out the position instead of asking the tile.
+        if (FindChild<ScrollViewer>(rowContainer, "TileScroller") is { } scroller)
+        {
+            const double margin = 18, peek = 60; // the template's side margin, and how much of the neighbours to show
+            var tile = _rows[_nav.Row].Tiles[_nav.Col];
+            double left = _nav.Col * (tile.Width + 2 * margin) + margin - peek, right = left + tile.Width + 2 * peek;
+            if (left < scroller.HorizontalOffset) scroller.ScrollToHorizontalOffset(Math.Max(0, left));
+            else if (right > scroller.HorizontalOffset + scroller.ViewportWidth) scroller.ScrollToHorizontalOffset(right - scroller.ViewportWidth);
+        }
 
         var top = rowContainer.TransformToAncestor(RowsList).Transform(new Point(0, 0)).Y;
         RowsScroller.ScrollToVerticalOffset(Math.Max(0, top));
@@ -617,15 +667,25 @@ public partial class MainWindow : Window
         var session = Launcher.LaunchApp(app);
         _session = session;
 
+        // The app may ask something or report a problem before it opens (Plex does when an update fails).
+        bool steppedAside = false;
+        void StepAside()
+        {
+            steppedAside = true;
+            SetCurtain(false);
+            WindowState = WindowState.Minimized;
+        }
+
         var window = session.Target is not null
-            ? await AppWindows.WaitForAsync(session.Target, LaunchTimeout)
+            ? await AppWindows.WaitForAsync(session.Target, LaunchTimeout, onMessageBox: () => Dispatcher.Invoke(StepAside))
             : await AppWindows.WaitForNewForegroundAsync(_hwnd, LaunchTimeout);
         if (!ReferenceEquals(_session, session)) return;
         if (window == IntPtr.Zero)
         {
             ShowToast($"{title} is taking a long time to open.");
             // Something else may be waiting for an answer behind the couch, such as a sign-in or update window.
-            if (!IsCouchInFront()) WindowState = WindowState.Minimized;
+            if (steppedAside && !AppWindows.IsMessageBoxInFront()) ShowCouch();
+            else if (!IsCouchInFront()) WindowState = WindowState.Minimized;
             return;
         }
 
@@ -688,8 +748,8 @@ public partial class MainWindow : Window
     void BackToCouch()
     {
         var s = _session;
+        ShowCouch(); // first, so the desktop doesn't flash by in between
         if (s is not null && AppWindows.Exists(s.Window)) AppWindows.Minimize(s.Window);
-        ShowCouch();
     }
 
     /// <summary>Asks the app to close like its own X button would, and ends it if it doesn't.</summary>
@@ -698,20 +758,27 @@ public partial class MainWindow : Window
         _overlay?.HideMenu();
         if (ReferenceEquals(_session, session)) _session = null;
 
+        if (showCouch) ShowCouch(); // first, so the desktop doesn't flash by while the app closes
         if (AppWindows.Exists(session.Window)) AppWindows.RequestClose(session.Window);
         var deadline = DateTime.UtcNow + (session.IsGame ? TimeSpan.FromSeconds(4) : TimeSpan.FromSeconds(3));
         while (DateTime.UtcNow < deadline && IsSessionAlive(session))
             await Task.Delay(150);
 
-        // Web apps like Netflix live inside the user's Edge process, so never force that one to end.
-        bool ownProcess = session.Target is null || !AppWindows.Exists(session.Window) || AppWindows.OwnsProcess(session.Window, session.Target);
-        if (ownProcess && IsSessionAlive(session) && session.Process is { } p)
+        if (IsSessionAlive(session) && session.Process is { } p && MayEnd(session))
         {
             try { if (!p.HasExited) p.Kill(entireProcessTree: true); }
             catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
         }
-        if (showCouch) ShowCouch();
+        _ = UpdateOpenNotesAsync();
     }
+
+    /// <summary>
+    /// Whether an app that won't close can be ended. Web apps like Netflix live inside the user's Edge
+    /// process, so without a window that proves otherwise, a Store app is left alone.
+    /// </summary>
+    static bool MayEnd(LaunchSession s) =>
+        s.Target is null ||
+        (AppWindows.Exists(s.Window) ? AppWindows.OwnsProcess(s.Window, s.Target) : s.Target.ExePath is not null);
 
     static bool IsSessionAlive(LaunchSession s)
     {
@@ -734,6 +801,7 @@ public partial class MainWindow : Window
         if (WindowState == WindowState.Minimized) WindowState = WindowState.Maximized;
         WindowFocus.Bring(_hwnd);
         Activate();
+        _ = UpdateOpenNotesAsync();
     }
 
     /// <summary>
@@ -745,8 +813,10 @@ public partial class MainWindow : Window
     {
         var s = _session;
         bool moved = CursorMoved();
+        UpdateSound(s);
         // Wait until a window has finished going full screen: a second try would toggle it back.
         if (_presenting) return;
+        if (s is null && TryPickUpNewWindow()) return;
         if (s is null || s.Window == IntPtr.Zero)
         {
             if (s is null && _overlay is { IsOpen: true }) _overlay.HideMenu();
@@ -765,10 +835,20 @@ public partial class MainWindow : Window
             else if (!AppWindows.Exists(s.Window))
             {
                 _session = null;
+                (_justClosed, _justClosedAt) = (s, DateTime.UtcNow);
+                if (!IsCouchInFront()) ShowCouch();
+                return;
+            }
+            else if (!s.IsGame && DateTime.UtcNow - (_hiddenSince ??= DateTime.UtcNow) > HiddenTooLong)
+            {
+                // It went to the notification area instead of closing. That's closed as far as the couch goes.
+                _hiddenSince = null;
+                _session = null;
                 if (!IsCouchInFront()) ShowCouch();
                 return;
             }
         }
+        else _hiddenSince = null;
 
         if (IsCouchInFront() || _overlay is null)
         {
@@ -781,6 +861,54 @@ public partial class MainWindow : Window
             if (_overlay.IsOpen) _overlay.NoteMouseActivity();
             else _overlay.ShowFor(s.Title, s.IsGame, sticky: false);
         }
+    }
+
+    /// <summary>
+    /// Some apps (Apple Music on its first run) close their window and open a new one a moment later.
+    /// The couch is already back by then, so when the new window comes to the front, carry on with it.
+    /// </summary>
+    bool TryPickUpNewWindow()
+    {
+        if (_justClosed is not { IsGame: false, Target: { } target } closed) return false;
+        if (_launching || DateTime.UtcNow - _justClosedAt > TimeSpan.FromSeconds(10)) { _justClosed = null; return false; }
+
+        var window = AppWindows.Foreground();
+        if (window == _hwnd || !AppWindows.Belongs(window, target)) return false;
+        _justClosed = null;
+        closed.Window = window;
+        _session = closed;
+        _ = PresentSessionAsync(closed);
+        return true;
+    }
+
+    /// <summary>
+    /// Mutes the apps that aren't in front: right away when another window comes to the front, and once a
+    /// second in case an app has only just started playing.
+    /// </summary>
+    void UpdateSound(LaunchSession? current)
+    {
+        if (!_audioUpdate.IsCompleted) return;
+        var front = AppWindows.Foreground();
+        if (front == _overlayHwnd && current is not null) front = current.Window; // the hidden menu sits on top of the app
+        if (front == _audioFront && DateTime.UtcNow - _audioAt < TimeSpan.FromSeconds(1)) return;
+        (_audioFront, _audioAt) = (front, DateTime.UtcNow);
+
+        bool on = _config.MuteHiddenApps;
+        var target = current?.Target;
+        // Pinned apps count even if the couch didn't open them, or did before it was restarted.
+        var pinned = _rows.SelectMany(row => row.Tiles).Where(t => t.Kind == TileKind.PinnedApp && t.Target is not null).Select(t => t.Target!).ToList();
+        _audioUpdate = Task.Run(() =>
+        {
+            try
+            {
+                if (!on) { _audio.Release(); return; }
+                if (target is not null) _audio.Track(target);
+                var open = AppWindows.OpenApps();
+                foreach (var p in pinned) if (AppWindows.IsIn(open, p)) _audio.Track(p);
+                _audio.Update(front);
+            }
+            catch (Exception ex) { App.Log(ex); }
+        });
     }
 
     bool CursorMoved()
@@ -841,6 +969,7 @@ public partial class MainWindow : Window
             _config.LaunchAtLogin = v;
         }));
         _settings.Add(Toggle("Full screen for apps", () => _config.FullScreenStoreApps, v => _config.FullScreenStoreApps = v));
+        _settings.Add(Toggle("Mute apps that aren't in front", () => _config.MuteHiddenApps, v => _config.MuteHiddenApps = v));
         _settings.Add(Toggle("Auto-hide the taskbar", () => _config.AutoHideTaskbar, v =>
         {
             SystemSettings.SetTaskbarAutoHide(v);

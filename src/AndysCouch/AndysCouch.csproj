@@ -10,6 +10,7 @@
     <Product>Andy's Couch</Product>
     <Version>1.0.0</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>hotdog.ico</ApplicationIcon>
     <!-- Lets the project also build on Linux/macOS; ignored on Windows. -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
   </PropertyGroup>

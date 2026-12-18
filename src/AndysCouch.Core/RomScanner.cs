@@ -22,9 +22,10 @@ public static class RomScanner
 
         // A Dreamcast folder may hold both a .gdi and a .chd of the same game; keep one per name.
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var file in Directory.EnumerateFiles(system.RomFolder, "*", options).OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        foreach (var file in Directory.EnumerateFiles(system.RomFolder, "*", options)
+                     .Where(f => exts.Contains(Path.GetExtension(f)))
+                     .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
         {
-            if (!exts.Contains(Path.GetExtension(file))) continue;
             var source = TitleCleaner.SourceName(file);
             if (!seen.Add(source)) continue;
             results.Add(new RomEntry(file, source, TitleCleaner.Display(source)));

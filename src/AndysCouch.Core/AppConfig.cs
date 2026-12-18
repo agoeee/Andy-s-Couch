@@ -13,8 +13,19 @@ public sealed class AppConfig
     public bool AutoHideTaskbar { get; set; }
     /// <summary>Open every app borderless and full screen, not just maximized. (The name is from when it covered only Store apps.)</summary>
     public bool FullScreenStoreApps { get; set; } = true;
+    /// <summary>Silence apps and games that are open but not in front.</summary>
+    public bool MuteHiddenApps { get; set; } = true;
 
-    const int CurrentPinnedAppsVersion = 1;
+    const int CurrentPinnedAppsVersion = 3;
+
+    /// <summary>Pins that joined the defaults after the first release: since which version, and which pin they go after.</summary>
+    static readonly (int version, string name, string after)[] LaterPins =
+    {
+        (1, "Prime Video", "Disney+"),
+        (2, "YouTube", "Plex"),
+        (2, "Apple Music", "YouTube"),
+        (3, "Fubo", "YouTube"),
+    };
 
     public static AppConfig CreateDefault() => new()
     {
@@ -25,6 +36,9 @@ public sealed class AppConfig
             new PinnedApp { Name = "Disney+", Match = { "Disney+", "Disney Plus" }, Color = "#0E2C8E" },
             new PinnedApp { Name = "Prime Video", Match = { "Prime Video", "Amazon Prime Video" }, Color = "#1A98FF" },
             new PinnedApp { Name = "Plex", Match = { "Plex", "Plex HTPC" }, Exclude = { "Media Server", "Plexamp" }, Color = "#E5A00D" },
+            new PinnedApp { Name = "YouTube", Match = { "YouTube" }, Exclude = { "Music", "Kids" }, Url = "https://www.youtube.com/", Color = "#FF0033" },
+            new PinnedApp { Name = "Fubo", Match = { "Fubo", "fuboTV" }, Url = "https://www.fubo.tv/", Color = "#E64A19" },
+            new PinnedApp { Name = "Apple Music", Match = { "Apple Music" }, Color = "#FA2D48" },
         },
         Emulators =
         {
@@ -62,12 +76,13 @@ public sealed class AppConfig
         Emulators ??= new();
         Systems ??= new();
         if (PinnedApps.Count == 0) PinnedApps.AddRange(d.PinnedApps);
-        else if (PinnedAppsVersion < 1 && !PinnedApps.Any(p => p.Name.Contains("Prime Video", StringComparison.OrdinalIgnoreCase)))
-        {
-            // Prime Video joined the defaults later: put it after Disney+, or last.
-            int disney = PinnedApps.FindIndex(p => p.Name == "Disney+");
-            PinnedApps.Insert(disney < 0 ? PinnedApps.Count : disney + 1, d.PinnedApps.Single(p => p.Name == "Prime Video"));
-        }
+        else
+            foreach (var (version, name, after) in LaterPins)
+            {
+                if (PinnedAppsVersion >= version || PinnedApps.Any(p => p.Name.Contains(name, StringComparison.OrdinalIgnoreCase))) continue;
+                int i = PinnedApps.FindIndex(p => p.Name == after);
+                PinnedApps.Insert(i < 0 ? PinnedApps.Count : i + 1, d.PinnedApps.Single(p => p.Name == name));
+            }
         PinnedAppsVersion = CurrentPinnedAppsVersion;
         foreach (var e in d.Emulators)
             if (!Emulators.Any(x => string.Equals(x.Id, e.Id, StringComparison.OrdinalIgnoreCase)))
@@ -90,6 +105,8 @@ public sealed class PinnedApp
     public List<string> Match { get; set; } = new();
     /// <summary>Skip installed apps whose name contains any of these.</summary>
     public List<string> Exclude { get; set; } = new();
+    /// <summary>Optional website to open in its own Edge window when no installed app matches.</summary>
+    public string Url { get; set; } = "";
     public string Color { get; set; } = "#2A2D36";
 }
 

@@ -112,6 +112,14 @@ Eq("Netflix", AppMatcher.FindBest(cfg.PinnedApps[0], apps)?.Name, "match netflix
 Eq("Disney+", AppMatcher.FindBest(cfg.PinnedApps[1], apps)?.Name, "match disney");
 Eq("AmazonVideo.PrimeVideo_pwbj9vvecjh7j!PWA", AppMatcher.FindBest(cfg.PinnedApps[2], apps)?.Id, "match prime video");
 Eq("CAF9E577.Plex_aam28m9va5cke!App", AppMatcher.FindBest(cfg.PinnedApps[3], apps)?.Id, "plex skips media server");
+var tube = AppMatcher.Resolve(cfg.PinnedApps[4], apps)!;
+Eq("https://www.youtube.com/", tube.Id, "youtube falls back to the website");
+Eq("MSEdge.www.youtube.com_/", tube.EdgeWindowId, "website window id");
+Eq(false, tube.IsStoreApp, "website is not a store app");
+Eq("yt!App", AppMatcher.Resolve(cfg.PinnedApps[4], apps.Append(new("YouTube", "yt!App")).Append(new("YouTube Music", "ytm!App")))?.Id, "installed youtube wins");
+Eq("MSEdge.www.soundhelix.Helix-Song-1.mp3", new AppEntry("Song", "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3").EdgeWindowId, "long website window id");
+Eq("MSEdge.www.fubo.tv_/", AppMatcher.Resolve(cfg.PinnedApps[5], apps)?.EdgeWindowId, "fubo window id");
+Eq<AppEntry?>(null, AppMatcher.Resolve(cfg.PinnedApps[6], apps), "no app and no website");
 Eq(true, apps[0].IsStoreApp, "store app id");
 Eq(false, apps[3].IsStoreApp, "desktop app id");
 SeqEq(new[] { "Netflix", "Disney+", "Amazon Prime Video for Windows", "Plex Media Server", "Plex", "Plexamp", "Calculator" },
@@ -136,7 +144,7 @@ Eq(0, RomScanner.Scan(new GameSystem { RomFolder = Path.Combine(tmp, "missing") 
 
 var store = new ConfigStore(Path.Combine(tmp, "cfg", "config.json"));
 var loaded = store.Load();
-Eq(4, loaded.PinnedApps.Count, "defaults written");
+Eq(7, loaded.PinnedApps.Count, "defaults written");
 loaded.Systems[0].RomFolder = @"D:\ROMs\GameCube";
 store.Save(loaded);
 Eq(@"D:\ROMs\GameCube", store.Load().Systems[0].RomFolder, "round trip");
@@ -146,12 +154,14 @@ Eq(false, partial.ShowAllApps, "keeps user value");
 Eq(3, partial.Systems.Count, "fills missing systems");
 File.WriteAllText(store.Path, "{ \"pinnedApps\": [ { \"name\": \"Netflix\" }, { \"name\": \"Disney+\" }, { \"name\": \"Plex\" } ] }");
 var older = store.Load();
-SeqEq(new[] { "Netflix", "Disney+", "Prime Video", "Plex" }, older.PinnedApps.Select(p => p.Name), "older config gains prime video");
+SeqEq(new[] { "Netflix", "Disney+", "Prime Video", "Plex", "YouTube", "Fubo", "Apple Music" }, older.PinnedApps.Select(p => p.Name), "older config gains prime video");
 older.PinnedApps.RemoveAll(p => p.Name == "Prime Video");
 store.Save(older);
-SeqEq(new[] { "Netflix", "Disney+", "Plex" }, store.Load().PinnedApps.Select(p => p.Name), "removed pin stays removed");
+SeqEq(new[] { "Netflix", "Disney+", "Plex", "YouTube", "Fubo", "Apple Music" }, store.Load().PinnedApps.Select(p => p.Name), "removed pin stays removed");
+File.WriteAllText(store.Path, "{ \"pinnedAppsVersion\": 1, \"pinnedApps\": [ { \"name\": \"Plex\" }, { \"name\": \"Netflix\" } ] }");
+SeqEq(new[] { "Plex", "YouTube", "Fubo", "Apple Music", "Netflix" }, store.Load().PinnedApps.Select(p => p.Name), "version 1 config gains only the newer pins");
 File.WriteAllText(store.Path, "{ not json");
-Eq(4, store.Load().PinnedApps.Count, "broken file -> defaults");
+Eq(7, store.Load().PinnedApps.Count, "broken file -> defaults");
 Eq(true, File.Exists(store.Path + ".bak"), "broken file backed up");
 Directory.Delete(tmp, true);
 

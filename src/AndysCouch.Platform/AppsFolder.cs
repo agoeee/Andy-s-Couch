@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.Versioning;
 using AndysCouch.Core;
 
@@ -35,17 +36,21 @@ public static class AppsFolder
         return list;
     });
 
-    /// <summary>Loads app icons (as large as Windows has them, up to size). Missing icons are left out.</summary>
-    public static Task<Dictionary<string, IconPixels>> GetIconsAsync(IEnumerable<string> appIds, int size = 256) => RunSta(() =>
+    /// <summary>
+    /// Loads app icons in the order given, on a few threads, and hands each one over as soon as it's ready
+    /// (on one of those threads). Missing icons are left out.
+    /// </summary>
+    public static Task LoadIconsAsync(IEnumerable<(string appId, int size)> icons, Action<string, IconPixels> onIcon, CancellationToken ct)
     {
-        var result = new Dictionary<string, IconPixels>();
-        foreach (var id in appIds.Distinct())
+        var queue = new ConcurrentQueue<(string appId, int size)>(icons);
+        int threads = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
+        return Task.WhenAll(Enumerable.Range(0, threads).Select(_ => RunSta(() =>
         {
-            var icon = TryGetIcon(id, size);
-            if (icon is not null) result[id] = icon;
-        }
-        return result;
-    });
+            while (!ct.IsCancellationRequested && queue.TryDequeue(out var next))
+                if (TryGetIcon(next.appId, next.size) is { } icon) onIcon(next.appId, icon);
+            return true;
+        })));
+    }
 
     static IconPixels? TryGetIcon(string appId, int size)
     {

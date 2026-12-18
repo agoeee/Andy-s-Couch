@@ -6,7 +6,17 @@ using System.Text;
 namespace AndysCouch.Platform;
 
 /// <summary>What identifies an app's windows: a Store app ID, an .exe path, or both.</summary>
-public sealed record WindowTarget(string? AppUserModelId, string? ExePath);
+public sealed record WindowTarget
+{
+    public WindowTarget(string? appUserModelId, string? exePath)
+    {
+        AppUserModelId = appUserModelId;
+        ExePath = string.IsNullOrWhiteSpace(exePath) ? null : Path.GetFullPath(exePath);
+    }
+
+    public string? AppUserModelId { get; }
+    public string? ExePath { get; }
+}
 
 /// <summary>Finds, shows and closes the main windows of other apps.</summary>
 [SupportedOSPlatform("windows")]
@@ -16,27 +26,69 @@ public static class AppWindows
     public static IntPtr Find(WindowTarget target)
     {
         IntPtr found = IntPtr.Zero;
+        ForEachAppWindow((hwnd, app) =>
+        {
+            if (!Matches(app, target)) return true;
+            found = hwnd;
+            return false;
+        });
+        return found;
+    }
+
+    /// <summary>Whether a window is one of the app's main windows.</summary>
+    public static bool Belongs(IntPtr hwnd, WindowTarget target) =>
+        hwnd != IntPtr.Zero && IsCandidate(hwnd) && Matches(Identify(hwnd), target);
+
+    /// <summary>The app IDs and .exe paths of everything that has a window open. See <see cref="IsIn"/>.</summary>
+    public static HashSet<string> OpenApps()
+    {
+        var open = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        ForEachAppWindow((_, app) =>
+        {
+            if (app.WindowId is not null) open.Add(app.WindowId);
+            if (app.ProcessId is not null) open.Add(app.ProcessId);
+            if (app.ExePath is not null && !app.IsHostedStoreApp) open.Add(app.ExePath);
+            return true;
+        });
+        return open;
+    }
+
+    /// <summary>Whether an app is in the set from <see cref="OpenApps"/>.</summary>
+    public static bool IsIn(HashSet<string> openApps, WindowTarget target) =>
+        (target.AppUserModelId is not null && openApps.Contains(target.AppUserModelId)) ||
+        (target.ExePath is not null && openApps.Contains(target.ExePath));
+
+    /// <summary>Visits other apps' main windows, front to back, until the callback returns false.</summary>
+    static void ForEachAppWindow(Func<IntPtr, AppIdentity, bool> visit)
+    {
         int myPid = Environment.ProcessId;
         EnumWindows((hwnd, _) =>
         {
             if (!IsCandidate(hwnd)) return true;
             GetWindowThreadProcessId(hwnd, out uint pid);
             if (pid == myPid) return true;
-            if (Matches(hwnd, target)) { found = hwnd; return false; }
-            return true;
+            return visit(hwnd, Identify(hwnd));
         }, IntPtr.Zero);
-        return found;
     }
 
-    /// <summary>Waits for an app's window to appear after launching it. Zero if none appeared in time.</summary>
-    public static async Task<IntPtr> WaitForAsync(WindowTarget target, TimeSpan timeout, CancellationToken ct = default)
+    /// <summary>
+    /// Waits for an app's window to appear after launching it. Zero if none appeared in time.
+    /// Calls onMessageBox once if a message box stays in front for a second meanwhile.
+    /// </summary>
+    public static async Task<IntPtr> WaitForAsync(WindowTarget target, TimeSpan timeout, Action? onMessageBox = null, CancellationToken ct = default)
     {
         var deadline = DateTime.UtcNow + timeout;
+        int messageBoxTicks = 0;
         while (DateTime.UtcNow < deadline)
         {
             ct.ThrowIfCancellationRequested();
             var hwnd = Find(target);
             if (hwnd != IntPtr.Zero) return hwnd;
+            if (messageBoxTicks < 4)
+            {
+                messageBoxTicks = IsMessageBoxInFront() ? messageBoxTicks + 1 : 0;
+                if (messageBoxTicks == 4) onMessageBox?.Invoke();
+            }
             await Task.Delay(250, ct).ConfigureAwait(false);
         }
         return IntPtr.Zero;
@@ -67,6 +119,7 @@ public static class AppWindows
     /// </summary>
     public static async Task PresentAsync(IntPtr hwnd, bool maximize, bool fullScreen)
     {
+        if (IsDialog(hwnd)) maximize = fullScreen = false; // stretching a message box only breaks its layout
         if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
         WindowFocus.Bring(hwnd);
 
@@ -88,6 +141,14 @@ public static class AppWindows
             "ApplicationFrameWindow" => [VK_LWIN, VK_SHIFT, VK_RETURN],
             _ => null,
         };
+
+        // Edge and Chrome windows also take the command itself. Unlike the key, it can't get lost while the page loads.
+        if (shortcut is [VK_F11])
+        {
+            if (await WaitForFullScreenAsync(hwnd, TimeSpan.FromMilliseconds(500)).ConfigureAwait(false)) return;
+            PostMessage(hwnd, WM_SYSCOMMAND, IDC_FULLSCREEN, IntPtr.Zero);
+            if (await WaitForFullScreenAsync(hwnd, TimeSpan.FromSeconds(2)).ConfigureAwait(false)) return;
+        }
 
         if (shortcut is not null)
         {
@@ -123,6 +184,8 @@ public static class AppWindows
     static void RemoveFrameAndCover(IntPtr hwnd)
     {
         if (!TryGetMonitorRect(hwnd, out var m)) return;
+        // WinUI apps such as Apple Music set this to tell Windows they're never full screen, which keeps the taskbar on top.
+        RemoveProp(hwnd, "NonRudeHWND");
         if (IsZoomed(hwnd)) ShowWindow(hwnd, SW_RESTORE); // a maximized window is kept off the taskbar
         long style = GetWindowLongPtr(hwnd, GWL_STYLE).ToInt64();
         SetWindowLongPtr(hwnd, GWL_STYLE, new IntPtr(style & ~(WS_CAPTION | WS_THICKFRAME)));
@@ -146,9 +209,12 @@ public static class AppWindows
     /// <summary>The window exists and is visible (minimized counts as visible).</summary>
     public static bool IsShown(IntPtr hwnd) => Exists(hwnd) && IsWindowVisible(hwnd);
 
-    public static bool IsForeground(IntPtr hwnd) => GetForegroundWindow() == hwnd;
-
     public static IntPtr Foreground() => GetForegroundWindow();
+
+    /// <summary>Whether the front window is a standard Windows message box or dialog.</summary>
+    public static bool IsMessageBoxInFront() => IsDialog(GetForegroundWindow());
+
+    static bool IsDialog(IntPtr hwnd) => ClassName(hwnd) == "#32770";
 
     /// <summary>
     /// The process that really owns a window. Store apps live inside an ApplicationFrameHost window,
@@ -174,6 +240,32 @@ public static class AppWindows
     {
         try { return pid == 0 ? null : Process.GetProcessById(pid); }
         catch (ArgumentException) { return null; }
+    }
+
+    internal static string? ProcessPath(int pid)
+    {
+        var h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+        if (h == IntPtr.Zero) return null;
+        try
+        {
+            uint size = 1024;
+            var path = new StringBuilder((int)size);
+            return QueryFullProcessImageName(h, 0, path, ref size) ? path.ToString() : null;
+        }
+        finally { CloseHandle(h); }
+    }
+
+    /// <summary>The process that started this one, or 0.</summary>
+    internal static int ParentProcessId(int pid)
+    {
+        var h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+        if (h == IntPtr.Zero) return 0;
+        try
+        {
+            var info = new IntPtr[6]; // PROCESS_BASIC_INFORMATION; the last field is the parent
+            return NtQueryInformationProcess(h, 0, info, info.Length * IntPtr.Size, out _) == 0 ? (int)info[5] : 0;
+        }
+        finally { CloseHandle(h); }
     }
 
     public static bool CursorPosition(out int x, out int y)
@@ -216,23 +308,53 @@ public static class AppWindows
     /// True when the window's process is the app itself. False for web apps such as Netflix, whose window
     /// belongs to the shared Edge browser process, so ending that process would close the user's browser too.
     /// </summary>
-    public static bool OwnsProcess(IntPtr hwnd, WindowTarget target) => ProcessMatches(GetAppProcessId(hwnd), target);
+    public static bool OwnsProcess(IntPtr hwnd, WindowTarget target) => ProcessMatches(Identify(hwnd), target);
 
-    static bool Matches(IntPtr hwnd, WindowTarget target)
+    /// <summary>What is known about a window: the app ID on the window, and its process's app ID and .exe.</summary>
+    readonly record struct AppIdentity(string? WindowId, string? ProcessId, string? ExePath)
+    {
+        /// <summary>A web app's window (Netflix, or a website opened by the couch) is never the desktop program that happens to host it.</summary>
+        public bool IsHostedStoreApp => WindowId is not null &&
+            (WindowId.Contains('!') || WindowId.StartsWith("MSEdge.", StringComparison.OrdinalIgnoreCase));
+    }
+
+    static AppIdentity Identify(IntPtr hwnd)
+    {
+        string? windowId = WindowAppId(hwnd), processId = null, exe = null;
+        int pid = GetAppProcessId(hwnd);
+        var h = pid == 0 ? IntPtr.Zero : OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+        if (h != IntPtr.Zero)
+        {
+            try
+            {
+                uint len = 512;
+                var id = new StringBuilder((int)len);
+                if (GetApplicationUserModelId(h, ref len, id) == 0) processId = id.ToString();
+                uint size = 1024;
+                var path = new StringBuilder((int)size);
+                if (QueryFullProcessImageName(h, 0, path, ref size)) exe = path.ToString();
+            }
+            finally { CloseHandle(h); }
+        }
+        return new AppIdentity(windowId, processId, exe);
+    }
+
+    static bool Matches(AppIdentity app, WindowTarget target)
     {
         // The ID on the window itself is what the taskbar groups by, and it's the only thing that
         // identifies web apps: their process is plain msedge.exe.
-        var windowId = WindowAppId(hwnd);
-        if (target.AppUserModelId is not null &&
-            string.Equals(windowId, target.AppUserModelId, StringComparison.OrdinalIgnoreCase))
-            return true;
-        // A Store web app's window is never the desktop program that happens to host it.
-        if (target.AppUserModelId is null && windowId?.Contains('!') == true) return false;
-        return ProcessMatches(GetAppProcessId(hwnd), target);
+        if (target.AppUserModelId is not null && SameText(app.WindowId, target.AppUserModelId)) return true;
+        return (target.AppUserModelId is not null || !app.IsHostedStoreApp) && ProcessMatches(app, target);
     }
 
+    static bool ProcessMatches(AppIdentity app, WindowTarget target) =>
+        (target.AppUserModelId is not null && SameText(app.ProcessId, target.AppUserModelId)) ||
+        (target.ExePath is not null && SameText(app.ExePath, target.ExePath));
+
+    static bool SameText(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>The app ID set on a window (System.AppUserModel.ID), or null if it has none.</summary>
-    static string? WindowAppId(IntPtr hwnd)
+    internal static string? WindowAppId(IntPtr hwnd)
     {
         var iid = typeof(IPropertyStore).GUID;
         if (SHGetPropertyStoreForWindow(hwnd, ref iid, out var store) != 0 || store is null) return null;
@@ -244,35 +366,6 @@ public static class AppWindows
             finally { PropVariantClear(ref value); }
         }
         finally { Marshal.ReleaseComObject(store); }
-    }
-
-    static bool ProcessMatches(int pid, WindowTarget target)
-    {
-        if (pid == 0) return false;
-        var h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
-        if (h == IntPtr.Zero) return false;
-        try
-        {
-            if (target.AppUserModelId is not null)
-            {
-                uint len = 512;
-                var sb = new StringBuilder((int)len);
-                if (GetApplicationUserModelId(h, ref len, sb) == 0 &&
-                    string.Equals(sb.ToString(), target.AppUserModelId, StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-            if (target.ExePath is not null)
-            {
-                uint size = 1024;
-                var sb = new StringBuilder((int)size);
-                if (QueryFullProcessImageName(h, 0, sb, ref size) &&
-                    string.Equals(Path.GetFullPath(sb.ToString()), Path.GetFullPath(target.ExePath), StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-            return false;
-        }
-        catch (Exception) { return false; }
-        finally { CloseHandle(h); }
     }
 
     /// <summary>
@@ -310,6 +403,8 @@ public static class AppWindows
     [StructLayout(LayoutKind.Sequential)]
     struct MONITORINFO { public uint cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
 
+    const uint WM_SYSCOMMAND = 0x0112;
+    static readonly IntPtr IDC_FULLSCREEN = new(34030); // Chromium's own command number, the same in Edge and Chrome
     const int SW_MAXIMIZE = 3, SW_MINIMIZE = 6, SW_RESTORE = 9;
     const uint GW_OWNER = 4;
     const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
@@ -346,6 +441,7 @@ public static class AppWindows
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint colorKey, byte alpha, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr RemoveProp(IntPtr hwnd, string name);
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
@@ -365,6 +461,7 @@ public static class AppWindows
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
     [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int infoClass, [Out] IntPtr[] info, int size, out int written);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, uint flags, StringBuilder name, ref uint size);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetApplicationUserModelId(IntPtr h, ref uint length, StringBuilder id);

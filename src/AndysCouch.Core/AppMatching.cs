@@ -1,13 +1,39 @@
 namespace AndysCouch.Core;
 
-/// <summary>An app from the Windows Start menu list. Id is a Store app ID ("Pkg_hash!App") or a desktop app path.</summary>
+/// <summary>
+/// An app from the Windows Start menu list, or a website that opens like one. Id is a Store app ID
+/// ("Pkg_hash!App"), a desktop app path, or the website's https address.
+/// </summary>
 public sealed record AppEntry(string Name, string Id)
 {
-    public bool IsStoreApp => Id.Contains('!') && !Id.Contains('\\');
+    public bool IsStoreApp => !IsWebsite && Id.Contains('!') && !Id.Contains('\\');
+    public bool IsWebsite => Id.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The app ID Edge puts on the window of a website opened with --app: host, underscore, path.
+    /// Edge cuts the middle out of anything over 31 characters.
+    /// </summary>
+    public string? EdgeWindowId
+    {
+        get
+        {
+            if (!IsWebsite || !Uri.TryCreate(Id, UriKind.Absolute, out var u)) return null;
+            var site = $"{u.Host}_{u.AbsolutePath}";
+            return "MSEdge." + (site.Length <= 31 ? site : site[..15] + site[^16..]);
+        }
+    }
 }
 
 public static class AppMatcher
 {
+    /// <summary>The app a pinned tile opens: the installed one, or else its website. Null if there's neither.</summary>
+    public static AppEntry? Resolve(PinnedApp pin, IEnumerable<AppEntry> installed)
+    {
+        if (FindBest(pin, installed) is { } app) return app;
+        var site = new AppEntry(pin.Name, pin.Url ?? "");
+        return site.EdgeWindowId is null ? null : site;
+    }
+
     /// <summary>Finds the installed app for a pinned tile. Exact names beat partial ones; Store apps win ties.</summary>
     public static AppEntry? FindBest(PinnedApp pin, IEnumerable<AppEntry> installed)
     {

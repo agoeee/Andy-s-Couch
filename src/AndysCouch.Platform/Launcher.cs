@@ -19,7 +19,6 @@ public sealed class LaunchSession
     public Process? Process { get; set; }
     /// <summary>The app's main window once it has appeared.</summary>
     public IntPtr Window { get; set; }
-    public DateTime StartedUtc { get; } = DateTime.UtcNow;
 }
 
 [SupportedOSPlatform("windows")]
@@ -28,6 +27,12 @@ public static partial class Launcher
     /// <summary>Starts an installed app. Store apps get a real process ID so the couch can tell when they close.</summary>
     public static LaunchSession LaunchApp(AppEntry app)
     {
+        if (app.IsWebsite)
+        {
+            // Its own window without tabs. The process isn't kept: it's the user's whole browser.
+            Process.Start(new ProcessStartInfo("msedge.exe", $"--profile-directory=Default --app=\"{new Uri(app.Id).AbsoluteUri}\"") { UseShellExecute = true });
+            return new LaunchSession { Title = app.Name, IsGame = false, Target = TargetFor(app) };
+        }
         if (app.IsStoreApp)
         {
             var pid = TryActivateStoreApp(app.Id);
@@ -56,6 +61,7 @@ public static partial class Launcher
     /// <summary>How to recognise an app's windows: Store apps by their app ID, desktop apps by their .exe.</summary>
     public static WindowTarget? TargetFor(AppEntry app)
     {
+        if (app.IsWebsite) return new WindowTarget(app.EdgeWindowId, null);
         if (app.IsStoreApp) return new WindowTarget(app.Id, null);
         var exe = ResolveDesktopPath(app.Id);
         if (exe is not null && exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return new WindowTarget(null, exe);
@@ -81,27 +87,6 @@ public static partial class Launcher
     /// <summary>Opens the Microsoft Store search for an app that isn't installed.</summary>
     public static void OpenStoreSearch(string appName) =>
         Process.Start(new ProcessStartInfo("ms-windows-store://search/?query=" + Uri.EscapeDataString(appName)) { UseShellExecute = true });
-
-    /// <summary>Asks the app to close, then ends it if it hasn't after the grace period.</summary>
-    public static async Task CloseAsync(LaunchSession session, TimeSpan grace)
-    {
-        var p = session.Process;
-        if (p is null) return;
-        try
-        {
-            if (p.HasExited) return;
-            p.CloseMainWindow();
-            var deadline = DateTime.UtcNow + grace;
-            while (DateTime.UtcNow < deadline)
-            {
-                if (p.HasExited) return;
-                await Task.Delay(100).ConfigureAwait(false);
-            }
-            p.Kill(entireProcessTree: true);
-        }
-        catch (InvalidOperationException) { /* already gone */ }
-        catch (System.ComponentModel.Win32Exception) { /* no access; leave it */ }
-    }
 
     static uint? TryActivateStoreApp(string aumid)
     {

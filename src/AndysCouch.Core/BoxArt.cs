@@ -22,30 +22,46 @@ public static class BoxArtMatcher
     /// Exact file-name matches win; otherwise the titles must match once tags and punctuation are dropped,
     /// and USA releases are preferred.
     /// </summary>
-    public static string? FindBest(string gameName, IReadOnlyCollection<string> available)
+    public static string? FindBest(string gameName, IReadOnlyCollection<string> available) => new Index(available).FindBest(gameName);
+
+    /// <summary>A list of thumbnail names prepared for many lookups.</summary>
+    public sealed class Index
     {
-        var exact = LibretroFileName(gameName);
-        if (available.Contains(exact)) return exact;
-        foreach (var a in available)
-            if (string.Equals(a, exact, StringComparison.OrdinalIgnoreCase)) return a;
+        readonly Dictionary<string, string> _byName = new(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> _exact;
+        readonly ILookup<string, string> _byTitle;
 
-        var key = TitleCleaner.MatchKey(gameName);
-        if (key.Length == 0) return null;
-        var wantedTags = TitleCleaner.Tags(gameName);
-
-        string? best = null;
-        int bestScore = int.MinValue;
-        foreach (var a in available)
+        public Index(IReadOnlyCollection<string> available)
         {
-            if (TitleCleaner.MatchKey(a) != key) continue;
-            var score = Score(TitleCleaner.Tags(a), wantedTags);
-            if (score > bestScore || (score == bestScore && string.CompareOrdinal(a, best) < 0))
-            {
-                best = a;
-                bestScore = score;
-            }
+            _exact = available.ToHashSet();
+            foreach (var a in available) _byName.TryAdd(a, a);
+            _byTitle = available.ToLookup(TitleCleaner.MatchKey);
         }
-        return best;
+
+        /// <inheritdoc cref="BoxArtMatcher.FindBest"/>
+        public string? FindBest(string gameName)
+        {
+            var exact = LibretroFileName(gameName);
+            if (_exact.Contains(exact)) return exact;
+            if (_byName.TryGetValue(exact, out var sameName)) return sameName;
+
+            var key = TitleCleaner.MatchKey(gameName);
+            if (key.Length == 0) return null;
+            var wantedTags = TitleCleaner.Tags(gameName);
+
+            string? best = null;
+            int bestScore = int.MinValue;
+            foreach (var a in _byTitle[key])
+            {
+                var score = Score(TitleCleaner.Tags(a), wantedTags);
+                if (score > bestScore || (score == bestScore && string.CompareOrdinal(a, best) < 0))
+                {
+                    best = a;
+                    bestScore = score;
+                }
+            }
+            return best;
+        }
     }
 
     static int Score(IReadOnlyList<string> tags, IReadOnlyList<string> wanted)
@@ -110,27 +126,26 @@ public sealed class BoxArtService : IDisposable
         var missing = roms.Where(r => FindLocalArt(system, r) is null).ToList();
         if (missing.Count == 0 || string.IsNullOrWhiteSpace(system.LibretroRepo)) return 0;
 
-        var names = await GetAvailableNamesAsync(system.LibretroRepo, ct).ConfigureAwait(false);
+        var names = new BoxArtMatcher.Index(await GetAvailableNamesAsync(system.LibretroRepo, ct).ConfigureAwait(false));
         Directory.CreateDirectory(ArtFolder(system));
         int found = 0, done = 0;
-        foreach (var rom in missing)
+        await Parallel.ForEachAsync(missing, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct }, async (rom, token) =>
         {
-            ct.ThrowIfCancellationRequested();
-            var match = BoxArtMatcher.FindBest(rom.SourceName, names);
+            var match = names.FindBest(rom.SourceName);
             if (match is not null)
             {
                 var url = $"https://raw.githubusercontent.com/libretro-thumbnails/{system.LibretroRepo}/master/Named_Boxarts/{Uri.EscapeDataString(match)}.png";
                 try
                 {
-                    var bytes = await _http.GetByteArrayAsync(url, ct).ConfigureAwait(false);
+                    var bytes = await _http.GetByteArrayAsync(url, token).ConfigureAwait(false);
                     var dest = Path.Combine(ArtFolder(system), SafeFileName(rom.SourceName) + ".png");
-                    await File.WriteAllBytesAsync(dest, bytes, ct).ConfigureAwait(false);
-                    found++;
+                    await File.WriteAllBytesAsync(dest, bytes, token).ConfigureAwait(false);
+                    Interlocked.Increment(ref found);
                 }
                 catch (HttpRequestException) { /* skip this one */ }
             }
-            progress?.Report((++done, missing.Count));
-        }
+            progress?.Report((Interlocked.Increment(ref done), missing.Count));
+        }).ConfigureAwait(false);
         return found;
     }
 
@@ -169,11 +184,11 @@ public sealed class BoxArtService : IDisposable
         return list;
     }
 
-    public static string SafeFileName(string name)
-    {
-        var bad = Path.GetInvalidFileNameChars().Concat(new[] { '<', '>', ':', '"', '/', '\\', '|', '?', '*' }).ToHashSet();
-        return new string(name.Select(c => bad.Contains(c) ? '_' : c).ToArray());
-    }
+    static readonly HashSet<char> BadFileNameChars =
+        Path.GetInvalidFileNameChars().Concat(new[] { '<', '>', ':', '"', '/', '\\', '|', '?', '*' }).ToHashSet();
+
+    public static string SafeFileName(string name) =>
+        new(name.Select(c => BadFileNameChars.Contains(c) ? '_' : c).ToArray());
 
     public void Dispose() => _http.Dispose();
 }

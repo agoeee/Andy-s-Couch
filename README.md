@@ -1,6 +1,6 @@
 # Andy's Couch
 
-A full-screen home screen for a Windows 11 mini PC, in the style of Android TV. Use it with a controller from the couch. It opens the real Windows apps for Netflix, Disney+, Prime Video and Plex, and starts GameCube, Wii and Dreamcast games in Dolphin and Redream.
+A full-screen home screen for a Windows 11 mini PC, in the style of Android TV. Use it with a controller from the couch. It opens the real Windows apps for Netflix, Disney+, Prime Video, Plex and Apple Music, opens YouTube and Fubo in their own windows, and starts GameCube, Wii and Dreamcast games in Dolphin and Redream.
 
 ![Home screen with Netflix selected](docs/home-apps.png)
 
@@ -38,7 +38,7 @@ To run the logic tests: `dotnet run --project tests\AndysCouch.Tests`
 4. Optional: **Download missing box art**. This pulls covers from the libretro thumbnail collection on GitHub, matched by file name. It works best with Redump-style names like `Super Smash Bros. Melee (USA) (En,Ja) (Rev 2).rvz`.
 5. Optional: turn on **Start Andy's Couch with Windows** and **Auto-hide the taskbar**.
 
-Install Netflix, Disney+, Prime Video and Plex from the Microsoft Store. A pinned tile for an app that isn't installed opens the Store search for it.
+Install Netflix, Disney+, Prime Video, Plex and Apple Music from the Microsoft Store. YouTube and Fubo need no install: each opens in its own Edge window, using the sign-ins you have in Edge. A pinned tile for an app that isn't installed opens the Store search for it.
 
 ## Controls
 
@@ -54,6 +54,8 @@ Works with controllers over **Bluetooth or USB**: Xbox, PlayStation (DualShock 4
 ### Inside an app or game
 
 Opening a tile brings the app up borderless and full screen, covering the taskbar (turn this off with **Full screen for apps** in Settings). Games use their emulator's own full screen setting. If it's already running, its existing window comes to the front instead of a second copy. Andy's Couch minimizes itself.
+
+Apps that are already running have a **Still open** note on their tile. They're muted while they're not in front, and get their sound back when you return (turn this off with **Mute apps that aren't in front** in Settings). Netflix, Disney+, Prime Video, YouTube and Fubo all run inside Edge, which Windows can only mute as a whole. So while one of them is open in the background and no Edge window is in front, your normal Edge windows are silent too. When another Edge window is in front, the hidden app's video is paused instead.
 
 There's a hidden menu over whatever you opened:
 
@@ -87,6 +89,7 @@ When you quit an app or game normally, Andy's Couch comes back to the front by i
 Everything is saved in `%AppData%\AndysCouch\config.json`. It's safe to edit by hand while the couch is closed. For example, you can:
 
 - reorder or change the pinned apps (`match` lists Start menu names to look for, `exclude` skips names like "Plex Media Server")
+- pin a website: give it a `url` (https), and it opens in its own full screen Edge window when no installed app matches
 - change an emulator's `arguments` (`{rom}` becomes the game path)
 - add another emulator and system, e.g. PCSX2 for PS2:
 
