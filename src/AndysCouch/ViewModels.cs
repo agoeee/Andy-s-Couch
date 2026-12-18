@@ -1,0 +1,121 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using System.Windows;
+using System.Windows.Media;
+using AndysCouch.Core;
+
+namespace AndysCouch;
+
+public abstract class Observable : INotifyPropertyChanged
+{
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    protected void Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return;
+        field = value;
+        Raise(name);
+    }
+
+    protected void Raise([CallerMemberName] string? name = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+}
+
+public enum TileKind { PinnedApp, App, Game, Setup }
+
+public sealed class TileVm : Observable
+{
+    public required TileKind Kind { get; init; }
+    public required string Title { get; init; }
+    public string Subtitle { get; init; } = "";
+    public required double Width { get; init; }
+    public required double Height { get; init; }
+    public required Color Accent { get; init; }
+    public int Row { get; set; }
+    public int Col { get; set; }
+
+    public AppEntry? App { get; init; }
+    public PinnedApp? Pin { get; init; }
+    public RomEntry? Rom { get; init; }
+    public GameSystem? System { get; init; }
+
+    public double IconSize => Kind == TileKind.PinnedApp ? 96 : 64;
+
+    Brush? _fill;
+    public Brush Fill
+    {
+        get => _fill ??= DefaultFill();
+        private set => Set(ref _fill, value);
+    }
+
+    ImageSource? _icon;
+    public ImageSource? Icon
+    {
+        get => _icon;
+        set { Set(ref _icon, value); Raise(nameof(IconVisibility)); }
+    }
+
+    ImageSource? _art;
+    public ImageSource? Art
+    {
+        get => _art;
+        set
+        {
+            Set(ref _art, value);
+            if (value is not null)
+            {
+                var brush = new ImageBrush(value) { Stretch = Stretch.UniformToFill };
+                brush.Freeze();
+                Fill = brush;
+            }
+            Raise(nameof(CenterLabelVisibility));
+        }
+    }
+
+    bool _isFocused;
+    public bool IsFocused { get => _isFocused; set => Set(ref _isFocused, value); }
+
+    bool IsAppTile => Kind is TileKind.PinnedApp or TileKind.App;
+
+    public Visibility IconVisibility => IsAppTile && _icon is not null ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>App tiles show their name in the bottom corner.</summary>
+    public Visibility AppLabelVisibility => IsAppTile ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>Games without box art (and the setup tile) show their name in the middle.</summary>
+    public Visibility CenterLabelVisibility => !IsAppTile && _art is null ? Visibility.Visible : Visibility.Collapsed;
+
+    Brush DefaultFill()
+    {
+        Brush b = Kind switch
+        {
+            TileKind.App => new SolidColorBrush(Color.FromRgb(0x26, 0x29, 0x32)),
+            TileKind.PinnedApp => new SolidColorBrush(Accent),
+            _ => new LinearGradientBrush(Accent, Darken(Accent, 0.45), 45),
+        };
+        b.Freeze();
+        return b;
+    }
+
+    static Color Darken(Color c, double f) =>
+        Color.FromRgb((byte)(c.R * f), (byte)(c.G * f), (byte)(c.B * f));
+}
+
+public sealed class RowVm
+{
+    public required string Title { get; init; }
+    public ObservableCollection<TileVm> Tiles { get; } = new();
+}
+
+public sealed class SettingsItem : Observable
+{
+    public required string Label { get; init; }
+    public required Func<Task> Invoke { get; init; }
+
+    string _value = "";
+    public string Value { get => _value; set => Set(ref _value, value); }
+
+    bool _isSelected;
+    public bool IsSelected { get => _isSelected; set => Set(ref _isSelected, value); }
+}

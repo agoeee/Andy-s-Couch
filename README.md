@@ -1,2 +1,92 @@
-# Andy-s-Couch
-app for windows 11 tv and gaming
+# Andy's Couch
+
+A full-screen home screen for a Windows 11 mini PC, in the style of Android TV. Use it with a controller from the couch. It opens the real Windows apps for Netflix, Disney+ and Plex, and starts GameCube, Wii and Dreamcast games in Dolphin and Redream.
+
+![Home screen with Netflix selected](docs/home-apps.png)
+
+| Games | Settings |
+|---|---|
+| ![Home screen with a GameCube game selected](docs/home-games.png) | ![Settings screen](docs/settings.png) |
+
+*These are design mockups. In the running app, tiles show the real app icons, and game tiles show box art once it's downloaded.*
+
+## Build and run
+
+1. On the Windows PC, install the **.NET 8 SDK** (x64): <https://dotnet.microsoft.com/download/dotnet/8.0>
+2. Open a terminal in this folder and run:
+
+   ```
+   dotnet run --project src\AndysCouch
+   ```
+
+   Or open `AndysCouch.sln` in Visual Studio 2022 and press F5.
+3. To get a standalone `.exe`:
+
+   ```
+   dotnet publish src\AndysCouch -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish
+   ```
+
+   Then run `publish\AndysCouch.exe`. Copy it anywhere you like.
+
+To run the logic tests: `dotnet run --project tests\AndysCouch.Tests`
+
+## First run
+
+1. Open **Settings**: press **Start** on the controller, press **S** on the keyboard, or click the gear.
+2. Choose **Dolphin program** and **Redream program** (point each one at its `.exe`).
+3. Choose the games folder for **GameCube**, **Wii** and **Dreamcast**. Subfolders are included.
+4. Optional: **Download missing box art**. This pulls covers from the libretro thumbnail collection on GitHub, matched by file name. It works best with Redump-style names like `Super Smash Bros. Melee (USA) (En,Ja) (Rev 2).rvz`.
+5. Optional: turn on **Start Andy's Couch with Windows** and **Auto-hide the taskbar**.
+
+Install Netflix, Disney+ and Plex from the Microsoft Store. A pinned tile for an app that isn't installed opens the Store search for it.
+
+## Controls
+
+| Controller | Keyboard | Does |
+|---|---|---|
+| D-pad / left stick | Arrow keys | Move |
+| A | Enter | Open |
+| B | Esc | Back (closes Settings) |
+| Start | S | Settings |
+| Hold **View + Start** for 1 second | **Ctrl+Alt+Home** | Close the game or app and return to the couch. Works from inside games and apps. |
+
+The mouse works too: hover to select, click to open, scroll wheel to change rows. The cursor hides itself after a few seconds.
+
+When you quit an app or game normally, Andy's Couch comes back to the front by itself.
+
+## Emulator notes
+
+- **Dolphin** starts with `-b -C Dolphin.Interface.ConfirmStop=False -C Dolphin.Display.Fullscreen=True -e "<game>"`. It opens straight into the game in fullscreen and closes when the game stops.
+- **Redream** starts with `"<game>"`. Set **Video → Mode → Fullscreen** once inside Redream.
+- GameCube and Wii both use `.iso`, so keep them in **separate folders**.
+- Dreamcast `.gdi` games use the name of the folder they're in, since the file is usually called `disc.gdi`.
+- You can drop your own cover next to a game: `Mario Kart Wii.png` beside `Mario Kart Wii.rvz`.
+
+## Settings file
+
+Everything is saved in `%AppData%\AndysCouch\config.json`. It's safe to edit by hand while the couch is closed. For example, you can:
+
+- reorder or change the pinned apps (`match` lists Start menu names to look for, `exclude` skips names like "Plex Media Server")
+- change an emulator's `arguments` (`{rom}` becomes the game path)
+- add another emulator and system, e.g. PCSX2 for PS2:
+
+```json
+"emulators": [ { "id": "pcsx2", "name": "PCSX2", "exePath": "C:\\Emulators\\PCSX2\\pcsx2-qt.exe", "arguments": "-fullscreen -batch \"{rom}\"" } ],
+"systems":   [ { "id": "ps2", "name": "PlayStation 2", "emulator": "pcsx2", "romFolder": "D:\\ROMs\\PS2",
+                 "extensions": [".iso", ".chd"], "libretroRepo": "Sony_-_PlayStation_2", "artAspect": 0.7, "color": "#1F3A93" } ]
+```
+
+Box art is cached in `%AppData%\AndysCouch\art`. If something goes wrong, details are written to `%AppData%\AndysCouch\error.log`.
+
+## How it's put together
+
+```
+src/AndysCouch.Core       Settings, game scanning, box art matching, selection and controller logic (no Windows code; unit tested)
+src/AndysCouch.Platform   Windows APIs: Start menu app list and icons, Store app launching, Xbox controller input, hotkey, startup, taskbar
+src/AndysCouch            The WPF window: home screen, tiles, Settings
+tests/AndysCouch.Tests    Tests for Core
+```
+
+- Apps come from `shell:AppsFolder` (the same list `Get-StartApps` shows), so nothing needs looking up by hand.
+- Store apps are started with `IApplicationActivationManager`. That returns the process ID, so the couch knows when the app closes.
+- The controller is read with XInput, which works while another app is in front. That's what makes View + Start work from inside a game.

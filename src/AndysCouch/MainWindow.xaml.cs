@@ -1,0 +1,763 @@
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using AndysCouch.Core;
+using AndysCouch.Platform;
+using Microsoft.Win32;
+
+namespace AndysCouch;
+
+public partial class MainWindow : Window
+{
+    const int HomeHotkeyId = 0xC0C;
+
+    readonly ConfigStore _store = new(System.IO.Path.Combine(ConfigStore.DefaultDataFolder, "config.json"));
+    readonly AppConfig _config;
+    readonly BoxArtService _boxArt = new(System.IO.Path.Combine(ConfigStore.DefaultDataFolder, "art"));
+    readonly NavModel _nav = new();
+    readonly DispatcherTimer _clock = new() { Interval = TimeSpan.FromSeconds(5) };
+    readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromSeconds(3) };
+    readonly DispatcherTimer _cursorTimer = new() { Interval = TimeSpan.FromSeconds(3) };
+
+    GamepadPoller? _gamepad;
+    IntPtr _hwnd;
+    List<RowVm> _rows = new();
+    TileVm? _focused;
+    LaunchSession? _session;
+    Dictionary<string, List<RomEntry>> _romsBySystem = new();
+    int _loadGeneration;
+
+    readonly List<SettingsItem> _settings = new();
+    int _settingsIndex;
+    bool _dialogOpen;
+    bool _busy;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        _config = _store.Load();
+        _clock.Tick += (_, _) => UpdateClock();
+        _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); FadeToast(0); };
+        _cursorTimer.Tick += (_, _) => { _cursorTimer.Stop(); Mouse.OverrideCursor = Cursors.None; };
+    }
+
+    // ---------------------------------------------------------------- startup / shutdown
+
+    async void Window_Loaded(object sender, RoutedEventArgs e)
+    {
+        _hwnd = new WindowInteropHelper(this).Handle;
+        HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
+        if (!GlobalHotkey.RegisterHome(_hwnd, HomeHotkeyId))
+            Debug.WriteLine("Ctrl+Alt+Home is already used by another app.");
+
+        _config.LaunchAtLogin = SystemSettings.IsLaunchAtLogin();
+
+        _gamepad = new GamepadPoller();
+        _gamepad.Action += a => Dispatcher.InvokeAsync(() => OnPadAction(a));
+
+        UpdateClock();
+        _clock.Start();
+        _cursorTimer.Start();
+
+        await LoadContentAsync();
+    }
+
+    void Window_Closed(object? sender, EventArgs e)
+    {
+        GlobalHotkey.Unregister(_hwnd, HomeHotkeyId);
+        _gamepad?.Dispose();
+        _boxArt.Dispose();
+        Mouse.OverrideCursor = null;
+    }
+
+    IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == GlobalHotkey.WM_HOTKEY && wParam.ToInt32() == HomeHotkeyId)
+        {
+            handled = true;
+            _ = ReturnHomeAsync();
+        }
+        return IntPtr.Zero;
+    }
+
+    void UpdateClock()
+    {
+        var now = DateTime.Now;
+        ClockText.Text = now.ToString("h:mm");
+        DateText.Text = now.ToString("dddd, MMMM d");
+    }
+
+    // ---------------------------------------------------------------- building the home screen
+
+    async Task LoadContentAsync()
+    {
+        int generation = ++_loadGeneration;
+        LoadingText.Visibility = Visibility.Visible;
+
+        var appsTask = SafeGetAppsAsync();
+        var gamesTask = Task.Run(() => _config.Systems.ToDictionary(s => s.Id, RomScanner.Scan));
+        await Task.WhenAll(appsTask, gamesTask);
+        if (generation != _loadGeneration) return;
+
+        var installed = appsTask.Result.Where(a => !AppFilter.IsJunk(a)).ToList();
+        _romsBySystem = gamesTask.Result;
+
+        var rows = new List<RowVm>();
+
+        // Apps row: the pinned streaming apps.
+        var appsRow = new RowVm { Title = "Apps" };
+        var pinnedIds = new HashSet<string>();
+        foreach (var pin in _config.PinnedApps)
+        {
+            var match = AppMatcher.FindBest(pin, installed);
+            if (match is not null) pinnedIds.Add(match.Id);
+            appsRow.Tiles.Add(new TileVm
+            {
+                Kind = TileKind.PinnedApp,
+                Title = pin.Name,
+                Subtitle = match is null ? "Not installed. Select it to get it from the Microsoft Store." : "Streaming",
+                Width = 288, Height = 162,
+                Accent = ParseColor(pin.Color),
+                App = match, Pin = pin,
+            });
+        }
+        rows.Add(appsRow);
+
+        // One row per game system that has games.
+        foreach (var system in _config.Systems)
+        {
+            if (!_romsBySystem.TryGetValue(system.Id, out var roms) || roms.Count == 0) continue;
+            var emulatorName = _config.FindEmulator(system.Emulator)?.Name ?? system.Emulator;
+            double height = 250, width = Math.Round(height * system.ArtAspect);
+            var row = new RowVm { Title = system.Name };
+            foreach (var rom in roms)
+                row.Tiles.Add(new TileVm
+                {
+                    Kind = TileKind.Game,
+                    Title = rom.DisplayTitle,
+                    Subtitle = $"{system.Name}  ·  {emulatorName}",
+                    Width = width, Height = height,
+                    Accent = ParseColor(system.Color),
+                    Rom = rom, System = system,
+                });
+            rows.Add(row);
+        }
+
+        // First run: no game folders chosen yet.
+        if (_config.Systems.All(s => string.IsNullOrWhiteSpace(s.RomFolder)))
+        {
+            var setup = new RowVm { Title = "Games" };
+            setup.Tiles.Add(new TileVm
+            {
+                Kind = TileKind.Setup,
+                Title = "Set up your games",
+                Subtitle = "Choose where Dolphin, Redream and your games are",
+                Width = 288, Height = 162,
+                Accent = Color.FromRgb(0x3A, 0x3F, 0x4F),
+            });
+            rows.Add(setup);
+        }
+
+        // Everything else installed.
+        if (_config.ShowAllApps)
+        {
+            var all = new RowVm { Title = "All apps" };
+            foreach (var app in installed.Where(a => !pinnedIds.Contains(a.Id))
+                                         .GroupBy(a => a.Id).Select(g => g.First())
+                                         .OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase))
+                all.Tiles.Add(new TileVm
+                {
+                    Kind = TileKind.App,
+                    Title = app.Name,
+                    Subtitle = "App",
+                    Width = 220, Height = 124,
+                    Accent = Color.FromRgb(0x5A, 0x60, 0x70),
+                    App = app,
+                });
+            if (all.Tiles.Count > 0) rows.Add(all);
+        }
+
+        for (int r = 0; r < rows.Count; r++)
+            for (int c = 0; c < rows[r].Tiles.Count; c++)
+            {
+                rows[r].Tiles[c].Row = r;
+                rows[r].Tiles[c].Col = c;
+            }
+
+        _rows = rows;
+        _focused = null;
+        RowsList.ItemsSource = rows;
+        _nav.SetRows(rows.Select(r => r.Tiles.Count).ToList());
+        LoadingText.Visibility = Visibility.Collapsed;
+        await Dispatcher.InvokeAsync(ApplyFocus, DispatcherPriority.Loaded);
+
+        await LoadImagesAsync(rows, generation);
+    }
+
+    async Task<List<AppEntry>> SafeGetAppsAsync()
+    {
+        try { return await AppsFolder.GetAppsAsync(); }
+        catch (Exception ex)
+        {
+            App.Log(ex);
+            return new List<AppEntry>();
+        }
+    }
+
+    async Task LoadImagesAsync(List<RowVm> rows, int generation)
+    {
+        var tiles = rows.SelectMany(r => r.Tiles).ToList();
+
+        // Box art from disk.
+        var games = tiles.Where(t => t.Kind == TileKind.Game).ToList();
+        var art = await Task.Run(() =>
+        {
+            var found = new List<(TileVm tile, BitmapSource img)>();
+            foreach (var t in games)
+            {
+                var path = _boxArt.FindLocalArt(t.System!, t.Rom!);
+                var img = path is null ? null : LoadImageFile(path, 500);
+                if (img is not null) found.Add((t, img));
+            }
+            return found;
+        });
+        if (generation != _loadGeneration) return;
+        foreach (var (tile, img) in art) tile.Art = img;
+        if (_focused is not null) UpdateHero(_focused);
+
+        // App icons from Windows.
+        var appTiles = tiles.Where(t => t.App is not null).ToList();
+        try
+        {
+            var icons = await AppsFolder.GetIconsAsync(appTiles.Select(t => t.App!.Id));
+            if (generation != _loadGeneration) return;
+            foreach (var t in appTiles)
+                if (icons.TryGetValue(t.App!.Id, out var px))
+                {
+                    var bmp = BitmapSource.Create(px.Width, px.Height, 96, 96, PixelFormats.Pbgra32, null, px.Pixels, px.Stride);
+                    bmp.Freeze();
+                    t.Icon = bmp;
+                }
+        }
+        catch (Exception ex)
+        {
+            App.Log(ex);
+        }
+    }
+
+    static BitmapSource? LoadImageFile(string path, int decodeHeight)
+    {
+        try
+        {
+            // Read through a stream: file paths with '#' or '%' break when turned into a Uri.
+            using var stream = File.OpenRead(path);
+            var bi = new BitmapImage();
+            bi.BeginInit();
+            bi.CacheOption = BitmapCacheOption.OnLoad;
+            bi.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+            bi.DecodePixelHeight = decodeHeight;
+            bi.StreamSource = stream;
+            bi.EndInit();
+            bi.Freeze();
+            return bi;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    static Color ParseColor(string hex)
+    {
+        try { return (Color)ColorConverter.ConvertFromString(hex); }
+        catch { return Color.FromRgb(0x2A, 0x2D, 0x36); }
+    }
+
+    // ---------------------------------------------------------------- selection
+
+    void ApplyFocus()
+    {
+        if (_focused is not null) _focused.IsFocused = false;
+        _focused = _nav.HasSelection ? _rows[_nav.Row].Tiles[_nav.Col] : null;
+        if (_focused is null) return;
+        _focused.IsFocused = true;
+        UpdateHero(_focused);
+        ScrollToFocused();
+    }
+
+    void UpdateHero(TileVm tile)
+    {
+        HeroTitle.Text = tile.Title;
+        HeroSubtitle.Text = tile.Subtitle;
+        HeroArt.Source = tile.Art;
+        HeroBackdrop.Source = tile.Art ?? tile.Icon;
+        var c = tile.Accent;
+        GlowStop.Color = Color.FromArgb(0x60, c.R, c.G, c.B);
+    }
+
+    /// <summary>Keeps the selected row at the top of the list and the selected tile on screen.</summary>
+    void ScrollToFocused() => ScrollToFocused(retry: true);
+
+    void ScrollToFocused(bool retry)
+    {
+        if (!_nav.HasSelection) return;
+        if (RowsList.ItemContainerGenerator.ContainerFromIndex(_nav.Row) is not FrameworkElement rowContainer)
+        {
+            // The row hasn't been drawn yet; try once more after layout.
+            if (retry) Dispatcher.InvokeAsync(() => ScrollToFocused(retry: false), DispatcherPriority.Loaded);
+            return;
+        }
+
+        var tiles = FindChild<ItemsControl>(rowContainer, "Tiles");
+        if (tiles?.ItemContainerGenerator.ContainerFromIndex(_nav.Col) is FrameworkElement tile)
+            tile.BringIntoView(new Rect(-60, 0, tile.ActualWidth + 120, tile.ActualHeight));
+
+        var top = rowContainer.TransformToAncestor(RowsList).Transform(new Point(0, 0)).Y;
+        RowsScroller.ScrollToVerticalOffset(Math.Max(0, top));
+    }
+
+    static T? FindChild<T>(DependencyObject parent, string name) where T : FrameworkElement
+    {
+        int n = VisualTreeHelper.GetChildrenCount(parent);
+        for (int i = 0; i < n; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T fe && fe.Name == name) return fe;
+            var deeper = FindChild<T>(child, name);
+            if (deeper is not null) return deeper;
+        }
+        return null;
+    }
+
+    // ---------------------------------------------------------------- input
+
+    void OnPadAction(PadAction action)
+    {
+        // Home works from anywhere, even when a game or app is in front.
+        if (action == PadAction.Home)
+        {
+            _ = ReturnHomeAsync();
+            return;
+        }
+        if (!IsActive) return;
+        HideCursor();
+        HandleAction(action);
+    }
+
+    void HandleAction(PadAction action)
+    {
+        if (_dialogOpen || _busy) return;
+
+        if (SettingsOverlay.Visibility == Visibility.Visible)
+        {
+            HandleSettingsAction(action);
+            return;
+        }
+
+        switch (action)
+        {
+            case PadAction.Up: Move(NavDirection.Up); break;
+            case PadAction.Down: Move(NavDirection.Down); break;
+            case PadAction.Left: Move(NavDirection.Left); break;
+            case PadAction.Right: Move(NavDirection.Right); break;
+            case PadAction.Select: if (_focused is not null) _ = ActivateAsync(_focused); break;
+            case PadAction.Menu: OpenSettings(); break;
+        }
+    }
+
+    void Move(NavDirection dir)
+    {
+        if (_nav.Move(dir)) ApplyFocus();
+    }
+
+    void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        PadAction? action = e.Key switch
+        {
+            Key.Up => PadAction.Up,
+            Key.Down => PadAction.Down,
+            Key.Left => PadAction.Left,
+            Key.Right => PadAction.Right,
+            Key.Enter or Key.Space => PadAction.Select,
+            Key.Escape or Key.Back or Key.BrowserBack => PadAction.Back,
+            Key.Apps or Key.F10 or Key.S => PadAction.Menu,
+            _ => null,
+        };
+        if (action is null) return;
+        e.Handled = true;
+        HideCursor();
+        HandleAction(action.Value);
+    }
+
+    void Window_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        e.Handled = true;
+        var dir = e.Delta > 0 ? PadAction.Up : PadAction.Down;
+        if (SettingsOverlay.Visibility == Visibility.Visible) HandleSettingsAction(dir);
+        else HandleAction(dir);
+    }
+
+    void Window_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (_dialogOpen) return;
+        if (Mouse.OverrideCursor is not null) Mouse.OverrideCursor = null;
+        _cursorTimer.Stop();
+        _cursorTimer.Start();
+    }
+
+    void HideCursor()
+    {
+        _cursorTimer.Stop();
+        Mouse.OverrideCursor = Cursors.None;
+    }
+
+    void Tile_MouseEnter(object sender, MouseEventArgs e)
+    {
+        if (Mouse.OverrideCursor is not null) return; // ignore tiles sliding under a hidden cursor
+        if ((sender as FrameworkElement)?.DataContext is TileVm t && _nav.SetPosition(t.Row, t.Col))
+        {
+            if (_focused is not null) _focused.IsFocused = false;
+            _focused = t;
+            t.IsFocused = true;
+            UpdateHero(t);
+        }
+    }
+
+    void Tile_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is TileVm t && !_busy)
+            _ = ActivateAsync(t);
+    }
+
+    void Gear_MouseLeftButtonUp(object sender, MouseButtonEventArgs e) => OpenSettings();
+
+    // ---------------------------------------------------------------- launching
+
+    async Task ActivateAsync(TileVm tile)
+    {
+        try
+        {
+            switch (tile.Kind)
+            {
+                case TileKind.Setup:
+                    OpenSettings();
+                    return;
+
+                case TileKind.PinnedApp when tile.App is null:
+                    ShowToast($"{tile.Title} isn't installed. Opening the Microsoft Store…");
+                    Launcher.OpenStoreSearch(tile.Title);
+                    return;
+
+                case TileKind.PinnedApp:
+                case TileKind.App:
+                    ShowToast($"Opening {tile.Title}…");
+                    StartSession(Launcher.LaunchApp(tile.App!));
+                    return;
+
+                case TileKind.Game:
+                    var emulator = _config.FindEmulator(tile.System!.Emulator);
+                    if (emulator is null || !File.Exists(emulator.ExePath))
+                    {
+                        ShowToast($"Choose where {emulator?.Name ?? tile.System.Emulator} is installed first.");
+                        OpenSettings();
+                        return;
+                    }
+                    if (!File.Exists(tile.Rom!.Path))
+                    {
+                        ShowToast("That game file is gone. Rescanning…");
+                        await LoadContentAsync();
+                        return;
+                    }
+                    ShowToast($"Starting {tile.Title}…");
+                    StartSession(Launcher.LaunchGame(emulator, tile.Rom));
+                    return;
+            }
+        }
+        catch (Exception ex)
+        {
+            App.Log(ex);
+            ShowToast($"Couldn't open {tile.Title}: {ex.Message}");
+        }
+    }
+
+    void StartSession(LaunchSession session)
+    {
+        _session = session;
+        var p = session.Process;
+        if (p is null) return;
+        try
+        {
+            p.EnableRaisingEvents = true;
+            p.Exited += (_, _) => Dispatcher.InvokeAsync(() => OnSessionExited(session));
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // Can't watch this process; Hold View + Start or Ctrl+Alt+Home still brings the couch back.
+        }
+    }
+
+    void OnSessionExited(LaunchSession session)
+    {
+        if (!ReferenceEquals(session, _session)) return;
+        _session = null;
+        var ranFor = DateTime.UtcNow - session.StartedUtc;
+
+        // Some desktop apps start a helper and exit right away; don't jump back over the real app.
+        if (!session.IsGame && ranFor < TimeSpan.FromSeconds(5)) return;
+
+        WindowFocus.Bring(_hwnd);
+        Activate();
+        if (session.IsGame && ranFor < TimeSpan.FromSeconds(5))
+            ShowToast($"The emulator closed right away. Check its settings, or try {session.Title} in the emulator directly.");
+    }
+
+    /// <summary>Hold View + Start (or Ctrl+Alt+Home): close what's running and come back to the couch.</summary>
+    async Task ReturnHomeAsync()
+    {
+        var session = _session;
+        _session = null;
+        if (session?.Process is not null)
+        {
+            ShowToast($"Closing {session.Title}…");
+            await Launcher.CloseAsync(session, session.IsGame ? TimeSpan.FromSeconds(4) : TimeSpan.FromSeconds(2));
+        }
+        WindowFocus.Bring(_hwnd);
+        Activate();
+    }
+
+    // ---------------------------------------------------------------- settings
+
+    void OpenSettings()
+    {
+        BuildSettings();
+        SettingsList.ItemsSource = null;
+        SettingsList.ItemsSource = _settings;
+        _settingsIndex = 0;
+        SelectSetting(0);
+        SettingsOverlay.Visibility = Visibility.Visible;
+    }
+
+    void CloseSettings() => SettingsOverlay.Visibility = Visibility.Collapsed;
+
+    void BuildSettings()
+    {
+        _settings.Clear();
+
+        foreach (var emu in _config.Emulators)
+        {
+            var item = new SettingsItem { Label = $"{emu.Name} program", Invoke = () => PickExeAsync(emu) };
+            item.Value = DescribePath(emu.ExePath, $"Not set. Choose {emu.Name}.exe");
+            _settings.Add(item);
+        }
+
+        foreach (var system in _config.Systems)
+        {
+            var item = new SettingsItem { Label = $"{system.Name} games folder", Invoke = () => PickFolderAsync(system) };
+            item.Value = DescribePath(system.RomFolder, "Not set");
+            _settings.Add(item);
+        }
+
+        SettingsItem? artItem = null;
+        artItem = new SettingsItem { Label = "Download missing box art", Invoke = () => DownloadArtAsync(artItem!) };
+        artItem.Value = "From the libretro thumbnail collection";
+        _settings.Add(artItem);
+
+        _settings.Add(new SettingsItem
+        {
+            Label = "Rescan games and apps",
+            Invoke = async () => { CloseSettings(); await LoadContentAsync(); ShowToast("Rescanned."); },
+        });
+
+        _settings.Add(Toggle("Show the All apps row", () => _config.ShowAllApps, v => _config.ShowAllApps = v, reload: true));
+        _settings.Add(Toggle("Start Andy's Couch with Windows", () => _config.LaunchAtLogin, v =>
+        {
+            SystemSettings.SetLaunchAtLogin(v, Environment.ProcessPath ?? "");
+            _config.LaunchAtLogin = v;
+        }));
+        _settings.Add(Toggle("Auto-hide the taskbar", () => _config.AutoHideTaskbar, v =>
+        {
+            SystemSettings.SetTaskbarAutoHide(v);
+            _config.AutoHideTaskbar = v;
+        }));
+
+        _settings.Add(new SettingsItem { Label = "Exit Andy's Couch", Invoke = () => { Close(); return Task.CompletedTask; } });
+        _settings.Add(new SettingsItem { Label = "Close settings", Invoke = () => { CloseSettings(); return Task.CompletedTask; } });
+    }
+
+    SettingsItem Toggle(string label, Func<bool> get, Action<bool> set, bool reload = false)
+    {
+        SettingsItem? item = null;
+        item = new SettingsItem
+        {
+            Label = label,
+            Invoke = async () =>
+            {
+                set(!get());
+                _store.Save(_config);
+                item!.Value = get() ? "On" : "Off";
+                if (reload) await LoadContentAsync();
+            },
+        };
+        item.Value = get() ? "On" : "Off";
+        return item;
+    }
+
+    static string DescribePath(string path, string whenEmpty) =>
+        string.IsNullOrWhiteSpace(path) ? whenEmpty : path;
+
+    void HandleSettingsAction(PadAction action)
+    {
+        if (_dialogOpen || _busy) return;
+        switch (action)
+        {
+            case PadAction.Up: SelectSetting(_settingsIndex - 1); break;
+            case PadAction.Down: SelectSetting(_settingsIndex + 1); break;
+            case PadAction.Select: _ = InvokeSettingAsync(_settings[_settingsIndex]); break;
+            case PadAction.Back:
+            case PadAction.Menu: CloseSettings(); break;
+        }
+    }
+
+    void SelectSetting(int index)
+    {
+        if (_settings.Count == 0) return;
+        index = Math.Clamp(index, 0, _settings.Count - 1);
+        for (int i = 0; i < _settings.Count; i++) _settings[i].IsSelected = i == index;
+        _settingsIndex = index;
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (SettingsList.ItemContainerGenerator.ContainerFromIndex(_settingsIndex) is FrameworkElement fe)
+                fe.BringIntoView();
+        }, DispatcherPriority.Loaded);
+    }
+
+    void SettingsItem_MouseEnter(object sender, MouseEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is SettingsItem item)
+            SelectSetting(_settings.IndexOf(item));
+    }
+
+    void SettingsItem_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.DataContext is SettingsItem item && !_dialogOpen && !_busy)
+            _ = InvokeSettingAsync(item);
+    }
+
+    async Task InvokeSettingAsync(SettingsItem item)
+    {
+        try { await item.Invoke(); }
+        catch (Exception ex)
+        {
+            App.Log(ex);
+            ShowToast($"That didn't work: {ex.Message}");
+        }
+    }
+
+    Task PickExeAsync(EmulatorConfig emu)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = $"Where is {emu.Name}? Choose its .exe file",
+            Filter = "Programs (*.exe)|*.exe",
+            CheckFileExists = true,
+        };
+        var dir = System.IO.Path.GetDirectoryName(emu.ExePath);
+        if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) dlg.InitialDirectory = dir;
+
+        if (ShowDialogSafely(() => dlg.ShowDialog(this)) == true)
+        {
+            emu.ExePath = dlg.FileName;
+            _store.Save(_config);
+            RefreshSettingsValues();
+            ShowToast($"{emu.Name} is set.");
+        }
+        return Task.CompletedTask;
+    }
+
+    async Task PickFolderAsync(GameSystem system)
+    {
+        var dlg = new OpenFolderDialog { Title = $"Choose your {system.Name} games folder" };
+        if (Directory.Exists(system.RomFolder)) dlg.InitialDirectory = system.RomFolder;
+
+        if (ShowDialogSafely(() => dlg.ShowDialog(this)) == true)
+        {
+            system.RomFolder = dlg.FolderName;
+            _store.Save(_config);
+            RefreshSettingsValues();
+            await LoadContentAsync();
+            var count = _romsBySystem.TryGetValue(system.Id, out var roms) ? roms.Count : 0;
+            ShowToast(count == 1 ? $"Found 1 {system.Name} game." : $"Found {count} {system.Name} games.");
+        }
+    }
+
+    bool? ShowDialogSafely(Func<bool?> show)
+    {
+        _dialogOpen = true;
+        _cursorTimer.Stop();
+        Mouse.OverrideCursor = null;
+        try { return show(); }
+        finally
+        {
+            _dialogOpen = false;
+            _cursorTimer.Start();
+        }
+    }
+
+    void RefreshSettingsValues()
+    {
+        int keep = _settingsIndex;
+        BuildSettings();
+        SettingsList.ItemsSource = null;
+        SettingsList.ItemsSource = _settings;
+        SelectSetting(keep);
+    }
+
+    async Task DownloadArtAsync(SettingsItem item)
+    {
+        if (_busy) return;
+        _busy = true;
+        int total = 0;
+        try
+        {
+            foreach (var system in _config.Systems)
+            {
+                if (!_romsBySystem.TryGetValue(system.Id, out var roms) || roms.Count == 0) continue;
+                item.Value = $"{system.Name}: looking up names…";
+                var progress = new Progress<(int done, int total)>(p => item.Value = $"{system.Name}: {p.done} of {p.total}");
+                total += await _boxArt.DownloadMissingAsync(system, roms, progress, CancellationToken.None);
+            }
+            item.Value = total == 0 ? "No new box art found" : $"Added box art for {total} games";
+        }
+        catch (Exception ex)
+        {
+            App.Log(ex);
+            item.Value = "Couldn't reach GitHub. Check the internet connection.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+        if (total > 0) await LoadImagesAsync(_rows, _loadGeneration);
+    }
+
+    // ---------------------------------------------------------------- toast
+
+    void ShowToast(string text)
+    {
+        ToastText.Text = text;
+        FadeToast(1);
+        _toastTimer.Stop();
+        _toastTimer.Start();
+    }
+
+    void FadeToast(double to) =>
+        Toast.BeginAnimation(OpacityProperty, new DoubleAnimation(to, TimeSpan.FromMilliseconds(180)));
+}

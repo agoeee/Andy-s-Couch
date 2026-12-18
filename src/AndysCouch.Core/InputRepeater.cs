@@ -1,0 +1,79 @@
+namespace AndysCouch.Core;
+
+/// <summary>What the couch does, independent of controller or keyboard.</summary>
+public enum PadAction { Up, Down, Left, Right, Select, Back, Menu, Home }
+
+/// <summary>Raw controller state (all connected controllers combined).</summary>
+public readonly record struct PadState(
+    bool Up, bool Down, bool Left, bool Right,
+    bool A, bool B, bool Start, bool View);
+
+/// <summary>
+/// Turns raw controller states into actions: held directions repeat, A and B fire once,
+/// Start alone opens the menu, and holding View + Start fires Home.
+/// </summary>
+public sealed class InputRepeater
+{
+    public TimeSpan InitialDelay { get; init; } = TimeSpan.FromMilliseconds(400);
+    public TimeSpan RepeatInterval { get; init; } = TimeSpan.FromMilliseconds(110);
+    public TimeSpan ComboHold { get; init; } = TimeSpan.FromMilliseconds(1000);
+
+    readonly TimeSpan?[] _nextRepeat = new TimeSpan?[4];
+    PadState _prev;
+    bool _startAlone;
+    TimeSpan? _comboSince;
+    bool _comboFired;
+
+    public List<PadAction> Update(PadState s, TimeSpan now)
+    {
+        var actions = new List<PadAction>();
+
+        bool comboHeld = s.View && s.Start;
+
+        // Directions are ignored while the Home combo is being held.
+        Direction(0, s.Up && !comboHeld, PadAction.Up);
+        Direction(1, s.Down && !comboHeld, PadAction.Down);
+        Direction(2, s.Left && !comboHeld, PadAction.Left);
+        Direction(3, s.Right && !comboHeld, PadAction.Right);
+
+        if (s.A && !_prev.A && !comboHeld) actions.Add(PadAction.Select);
+        if (s.B && !_prev.B && !comboHeld) actions.Add(PadAction.Back);
+
+        if (s.Start && !_prev.Start) _startAlone = !s.View;
+        if (s.Start && s.View) _startAlone = false;
+        if (!s.Start && _prev.Start && _startAlone) { actions.Add(PadAction.Menu); _startAlone = false; }
+
+        if (comboHeld)
+        {
+            _comboSince ??= now;
+            if (!_comboFired && now - _comboSince.Value >= ComboHold)
+            {
+                actions.Add(PadAction.Home);
+                _comboFired = true;
+            }
+        }
+        else
+        {
+            _comboSince = null;
+            _comboFired = false;
+        }
+
+        _prev = s;
+        return actions;
+
+        void Direction(int i, bool held, PadAction action)
+        {
+            if (!held) { _nextRepeat[i] = null; return; }
+            if (_nextRepeat[i] is null)
+            {
+                actions.Add(action);
+                _nextRepeat[i] = now + InitialDelay;
+            }
+            else if (now >= _nextRepeat[i]!.Value)
+            {
+                actions.Add(action);
+                _nextRepeat[i] = now + RepeatInterval;
+            }
+        }
+    }
+}

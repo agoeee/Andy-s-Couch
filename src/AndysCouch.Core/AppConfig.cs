@@ -1,0 +1,102 @@
+namespace AndysCouch.Core;
+
+/// <summary>Everything Andy's Couch remembers between runs. Saved as JSON in %AppData%\AndysCouch\config.json.</summary>
+public sealed class AppConfig
+{
+    public List<PinnedApp> PinnedApps { get; set; } = new();
+    public List<EmulatorConfig> Emulators { get; set; } = new();
+    public List<GameSystem> Systems { get; set; } = new();
+    public bool ShowAllApps { get; set; } = true;
+    public bool LaunchAtLogin { get; set; }
+    public bool AutoHideTaskbar { get; set; }
+
+    public static AppConfig CreateDefault() => new()
+    {
+        PinnedApps =
+        {
+            new PinnedApp { Name = "Netflix", Match = { "Netflix" }, Color = "#E50914" },
+            new PinnedApp { Name = "Disney+", Match = { "Disney+", "Disney Plus" }, Color = "#0E2C8E" },
+            new PinnedApp { Name = "Plex", Match = { "Plex", "Plex HTPC" }, Exclude = { "Media Server", "Plexamp" }, Color = "#E5A00D" },
+        },
+        Emulators =
+        {
+            new EmulatorConfig { Id = "dolphin", Name = "Dolphin", Arguments = "-b -C Dolphin.Interface.ConfirmStop=False -C Dolphin.Display.Fullscreen=True -e \"{rom}\"" },
+            new EmulatorConfig { Id = "redream", Name = "Redream", Arguments = "\"{rom}\"" },
+        },
+        Systems =
+        {
+            new GameSystem
+            {
+                Id = "gamecube", Name = "GameCube", Emulator = "dolphin",
+                Extensions = { ".iso", ".gcm", ".rvz", ".ciso", ".gcz" },
+                LibretroRepo = "Nintendo_-_GameCube", ArtAspect = 0.71, Color = "#5A4FCF",
+            },
+            new GameSystem
+            {
+                Id = "wii", Name = "Wii", Emulator = "dolphin",
+                Extensions = { ".iso", ".rvz", ".wbfs", ".wia", ".gcz", ".ciso" },
+                LibretroRepo = "Nintendo_-_Wii", ArtAspect = 0.71, Color = "#2B9BD6",
+            },
+            new GameSystem
+            {
+                Id = "dreamcast", Name = "Dreamcast", Emulator = "redream",
+                Extensions = { ".gdi", ".cdi", ".chd" },
+                LibretroRepo = "Sega_-_Dreamcast", ArtAspect = 1.0, Color = "#E2631C",
+            },
+        },
+    };
+
+    /// <summary>Fills anything missing from an older or hand-edited config with the defaults.</summary>
+    public void FillMissingFromDefaults()
+    {
+        var d = CreateDefault();
+        PinnedApps ??= new();
+        Emulators ??= new();
+        Systems ??= new();
+        if (PinnedApps.Count == 0) PinnedApps.AddRange(d.PinnedApps);
+        foreach (var e in d.Emulators)
+            if (!Emulators.Any(x => string.Equals(x.Id, e.Id, StringComparison.OrdinalIgnoreCase)))
+                Emulators.Add(e);
+        foreach (var s in d.Systems)
+            if (!Systems.Any(x => string.Equals(x.Id, s.Id, StringComparison.OrdinalIgnoreCase)))
+                Systems.Add(s);
+        foreach (var p in PinnedApps) { p.Match ??= new(); p.Exclude ??= new(); if (p.Match.Count == 0) p.Match.Add(p.Name); }
+        foreach (var s in Systems) s.Extensions ??= new();
+    }
+
+    public EmulatorConfig? FindEmulator(string id) =>
+        Emulators.FirstOrDefault(e => string.Equals(e.Id, id, StringComparison.OrdinalIgnoreCase));
+}
+
+public sealed class PinnedApp
+{
+    public string Name { get; set; } = "";
+    /// <summary>Installed app names to look for, best first.</summary>
+    public List<string> Match { get; set; } = new();
+    /// <summary>Skip installed apps whose name contains any of these.</summary>
+    public List<string> Exclude { get; set; } = new();
+    public string Color { get; set; } = "#2A2D36";
+}
+
+public sealed class EmulatorConfig
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string ExePath { get; set; } = "";
+    /// <summary>Command-line arguments. {rom} is replaced with the full game path.</summary>
+    public string Arguments { get; set; } = "\"{rom}\"";
+}
+
+public sealed class GameSystem
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Emulator { get; set; } = "";
+    public string RomFolder { get; set; } = "";
+    public List<string> Extensions { get; set; } = new();
+    /// <summary>libretro-thumbnails repository used for box art downloads.</summary>
+    public string LibretroRepo { get; set; } = "";
+    /// <summary>Box art width / height.</summary>
+    public double ArtAspect { get; set; } = 0.71;
+    public string Color { get; set; } = "#2A2D36";
+}
