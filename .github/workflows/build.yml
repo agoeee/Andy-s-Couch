@@ -1,0 +1,47 @@
+name: Build AndysCouch.exe
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Run tests
+        run: dotnet run --project tests/AndysCouch.Tests -c Release
+
+      - name: Build single-file exe
+        run: >
+          dotnet publish src/AndysCouch -c Release -r win-x64
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true
+          -o publish
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AndysCouch
+          path: publish/AndysCouch.exe
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Andy's Couch (build ${{ github.run_number }})
+          make_latest: true
+          files: publish/AndysCouch.exe
+          body: |
+            Download **AndysCouch.exe** below and run it. Nothing else to install.
+            Built from ${{ github.sha }}.
