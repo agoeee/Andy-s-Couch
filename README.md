@@ -1,6 +1,6 @@
 # Andy's Couch
 
-A full-screen home screen for a Windows 11 mini PC, in the style of Android TV. Use it with a controller from the couch. It opens the real Windows apps for Netflix, Disney+ and Plex, and starts GameCube, Wii and Dreamcast games in Dolphin and Redream.
+A full-screen home screen for a Windows 11 mini PC, in the style of Android TV. Use it with a controller from the couch. It opens the real Windows apps for Netflix, Disney+, Prime Video and Plex, and starts GameCube, Wii and Dreamcast games in Dolphin and Redream.
 
 ![Home screen with Netflix selected](docs/home-apps.png)
 
@@ -38,7 +38,7 @@ To run the logic tests: `dotnet run --project tests\AndysCouch.Tests`
 4. Optional: **Download missing box art**. This pulls covers from the libretro thumbnail collection on GitHub, matched by file name. It works best with Redump-style names like `Super Smash Bros. Melee (USA) (En,Ja) (Rev 2).rvz`.
 5. Optional: turn on **Start Andy's Couch with Windows** and **Auto-hide the taskbar**.
 
-Install Netflix, Disney+ and Plex from the Microsoft Store. A pinned tile for an app that isn't installed opens the Store search for it.
+Install Netflix, Disney+, Prime Video and Plex from the Microsoft Store. A pinned tile for an app that isn't installed opens the Store search for it.
 
 ## Controls
 
@@ -53,7 +53,7 @@ Works with controllers over **Bluetooth or USB**: Xbox, PlayStation (DualShock 4
 
 ### Inside an app or game
 
-Opening a tile brings the app up maximized (Store apps like Netflix go full screen). If it's already running, its existing window comes to the front instead of a second copy. Andy's Couch minimizes itself.
+Opening a tile brings the app up borderless and full screen, covering the taskbar (turn this off with **Full screen for apps** in Settings). Games use their emulator's own full screen setting. If it's already running, its existing window comes to the front instead of a second copy. Andy's Couch minimizes itself.
 
 There's a hidden menu over whatever you opened:
 
@@ -109,5 +109,6 @@ tests/AndysCouch.Tests    Tests for Core
 
 - Apps come from `shell:AppsFolder` (the same list `Get-StartApps` shows), so nothing needs looking up by hand.
 - App tiles use each app's own artwork. Store apps (Netflix, Disney+, Plex from the Store) show the wide tile banner and tile color from their package's `AppxManifest.xml`, picking the sharpest image the package has. Desktop apps show their full-size Windows icon.
+- A running app is recognised by the app ID on its window first, then by its process. Netflix from the Store is a web app whose window belongs to `msedge.exe`, so the process alone can't identify it.
 - Store apps are started with `IApplicationActivationManager`. That returns the process ID, so the couch knows when the app closes.
 - Xbox controllers are read with XInput. PlayStation, Switch Pro and other controllers are read through Windows Raw Input with `RIDEV_INPUTSINK`, decoding their USB and Bluetooth report formats (including the extended ones emulators switch them to). Both keep working while another app is in front, which is what makes "back to the couch" work from inside a game. (Windows.Gaming.Input would stop at the edge of the window.)

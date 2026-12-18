@@ -4,20 +4,26 @@ namespace AndysCouch.Core;
 public sealed class AppConfig
 {
     public List<PinnedApp> PinnedApps { get; set; } = new();
+    /// <summary>Which default pins this config has been offered, so new ones are added once and stay gone if removed.</summary>
+    public int PinnedAppsVersion { get; set; }
     public List<EmulatorConfig> Emulators { get; set; } = new();
     public List<GameSystem> Systems { get; set; } = new();
     public bool ShowAllApps { get; set; } = true;
     public bool LaunchAtLogin { get; set; }
     public bool AutoHideTaskbar { get; set; }
-    /// <summary>Switch Store apps (Netflix, Disney+…) to Windows full screen when they open, not just maximized.</summary>
+    /// <summary>Open every app borderless and full screen, not just maximized. (The name is from when it covered only Store apps.)</summary>
     public bool FullScreenStoreApps { get; set; } = true;
+
+    const int CurrentPinnedAppsVersion = 1;
 
     public static AppConfig CreateDefault() => new()
     {
+        PinnedAppsVersion = CurrentPinnedAppsVersion,
         PinnedApps =
         {
             new PinnedApp { Name = "Netflix", Match = { "Netflix" }, Color = "#E50914" },
             new PinnedApp { Name = "Disney+", Match = { "Disney+", "Disney Plus" }, Color = "#0E2C8E" },
+            new PinnedApp { Name = "Prime Video", Match = { "Prime Video", "Amazon Prime Video" }, Color = "#1A98FF" },
             new PinnedApp { Name = "Plex", Match = { "Plex", "Plex HTPC" }, Exclude = { "Media Server", "Plexamp" }, Color = "#E5A00D" },
         },
         Emulators =
@@ -56,6 +62,13 @@ public sealed class AppConfig
         Emulators ??= new();
         Systems ??= new();
         if (PinnedApps.Count == 0) PinnedApps.AddRange(d.PinnedApps);
+        else if (PinnedAppsVersion < 1 && !PinnedApps.Any(p => p.Name.Contains("Prime Video", StringComparison.OrdinalIgnoreCase)))
+        {
+            // Prime Video joined the defaults later: put it after Disney+, or last.
+            int disney = PinnedApps.FindIndex(p => p.Name == "Disney+");
+            PinnedApps.Insert(disney < 0 ? PinnedApps.Count : disney + 1, d.PinnedApps.Single(p => p.Name == "Prime Video"));
+        }
+        PinnedAppsVersion = CurrentPinnedAppsVersion;
         foreach (var e in d.Emulators)
             if (!Emulators.Any(x => string.Equals(x.Id, e.Id, StringComparison.OrdinalIgnoreCase)))
                 Emulators.Add(e);

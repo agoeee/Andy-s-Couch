@@ -38,7 +38,13 @@ public partial class MainWindow : Window
     int _cursorX, _cursorY;
     bool _cursorKnown;
     bool _launching;
+    /// <summary>The couch is pinned on top, hiding an app while it opens and goes full screen.</summary>
+    bool _curtain;
+    /// <summary>A window is being put in front and made full screen right now.</summary>
+    bool _presenting;
     static readonly TimeSpan LaunchTimeout = TimeSpan.FromSeconds(25);
+    /// <summary>How long a full screen app gets to redraw behind the couch before it's shown.</summary>
+    static readonly TimeSpan NewAppSettle = TimeSpan.FromSeconds(1), RunningAppSettle = TimeSpan.FromMilliseconds(250);
     Dictionary<string, List<RomEntry>> _romsBySystem = new();
     int _loadGeneration;
 
@@ -419,7 +425,7 @@ public partial class MainWindow : Window
     /// </summary>
     void HomePressed()
     {
-        if (IsCouchInFront()) return;
+        if (_curtain || IsCouchInFront()) return;
         var s = _session;
         if (s is not null && _overlay is not null)
         {
@@ -570,8 +576,25 @@ public partial class MainWindow : Window
         }
     }
 
-    /// <summary>Brings up the app if it's already running; otherwise starts it and waits for its window.</summary>
+    /// <summary>
+    /// Opens an app with the couch pinned on top, so its small first window and the jump to full screen
+    /// happen out of sight. The app still has focus back there, which its full screen shortcut needs.
+    /// </summary>
     async Task OpenAppAsync(string title, AppEntry app)
+    {
+        SetCurtain(true);
+        try { await OpenAppBehindCouchAsync(title, app); }
+        finally { SetCurtain(false); }
+    }
+
+    void SetCurtain(bool on)
+    {
+        _curtain = Topmost = on;
+        AppWindows.SetSeeThrough(_hwnd, on);
+    }
+
+    /// <summary>Brings up the app if it's already running; otherwise starts it and waits for its window.</summary>
+    async Task OpenAppBehindCouchAsync(string title, AppEntry app)
     {
         var target = Launcher.TargetFor(app);
         if (target is not null)
@@ -585,7 +608,7 @@ public partial class MainWindow : Window
                     Process = AppWindows.TryGetProcess(AppWindows.GetAppProcessId(existing)),
                 };
                 _session = found;
-                await PresentSessionAsync(found, app.IsStoreApp);
+                await PresentSessionAsync(found, RunningAppSettle);
                 return;
             }
         }
@@ -601,12 +624,14 @@ public partial class MainWindow : Window
         if (window == IntPtr.Zero)
         {
             ShowToast($"{title} is taking a long time to open.");
+            // Something else may be waiting for an answer behind the couch, such as a sign-in or update window.
+            if (!IsCouchInFront()) WindowState = WindowState.Minimized;
             return;
         }
 
         session.Window = window;
         session.Process ??= AppWindows.TryGetProcess(AppWindows.GetAppProcessId(window));
-        await PresentSessionAsync(session, app.IsStoreApp);
+        await PresentSessionAsync(session, NewAppSettle);
     }
 
     /// <summary>Brings up the game if it's already running; otherwise closes any other game and starts this one.</summary>
@@ -616,7 +641,7 @@ public partial class MainWindow : Window
         {
             if (string.Equals(running.RomPath, rom.Path, StringComparison.OrdinalIgnoreCase) && IsSessionAlive(running))
             {
-                await PresentSessionAsync(running, storeApp: false);
+                await PresentSessionAsync(running);
                 return;
             }
             // One game at a time: close the other one first.
@@ -639,16 +664,22 @@ public partial class MainWindow : Window
             return;
         }
         session.Window = window;
-        await PresentSessionAsync(session, storeApp: false);
+        await PresentSessionAsync(session);
     }
 
-    /// <summary>Puts the app's window in front (maximized, or full screen for Store apps) and gets the couch out of the way.</summary>
-    async Task PresentSessionAsync(LaunchSession session, bool storeApp)
+    /// <summary>Puts the app's window in front, full screen, and gets the couch out of the way.</summary>
+    async Task PresentSessionAsync(LaunchSession session, TimeSpan settle = default)
     {
         _overlay?.HideMenu();
-        await AppWindows.PresentAsync(session.Window,
-            maximize: !session.IsGame,
-            storeFullScreen: storeApp && _config.FullScreenStoreApps);
+        _presenting = true;
+        try
+        {
+            await AppWindows.PresentAsync(session.Window,
+                maximize: !session.IsGame,
+                fullScreen: !session.IsGame && _config.FullScreenStoreApps);
+            await Task.Delay(settle);
+        }
+        finally { _presenting = false; }
         if (!ReferenceEquals(_session, session)) return;
         WindowState = WindowState.Minimized;
     }
@@ -672,7 +703,9 @@ public partial class MainWindow : Window
         while (DateTime.UtcNow < deadline && IsSessionAlive(session))
             await Task.Delay(150);
 
-        if (IsSessionAlive(session) && session.Process is { } p)
+        // Web apps like Netflix live inside the user's Edge process, so never force that one to end.
+        bool ownProcess = session.Target is null || !AppWindows.Exists(session.Window) || AppWindows.OwnsProcess(session.Window, session.Target);
+        if (ownProcess && IsSessionAlive(session) && session.Process is { } p)
         {
             try { if (!p.HasExited) p.Kill(entireProcessTree: true); }
             catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
@@ -712,6 +745,8 @@ public partial class MainWindow : Window
     {
         var s = _session;
         bool moved = CursorMoved();
+        // Wait until a window has finished going full screen: a second try would toggle it back.
+        if (_presenting) return;
         if (s is null || s.Window == IntPtr.Zero)
         {
             if (s is null && _overlay is { IsOpen: true }) _overlay.HideMenu();
@@ -725,6 +760,7 @@ public partial class MainWindow : Window
             if (replacement != IntPtr.Zero)
             {
                 s.Window = replacement;
+                if (!IsCouchInFront()) _ = PresentSessionAsync(s);
             }
             else if (!AppWindows.Exists(s.Window))
             {
@@ -804,7 +840,7 @@ public partial class MainWindow : Window
             SystemSettings.SetLaunchAtLogin(v, Environment.ProcessPath ?? "");
             _config.LaunchAtLogin = v;
         }));
-        _settings.Add(Toggle("Full screen for Store apps", () => _config.FullScreenStoreApps, v => _config.FullScreenStoreApps = v));
+        _settings.Add(Toggle("Full screen for apps", () => _config.FullScreenStoreApps, v => _config.FullScreenStoreApps = v));
         _settings.Add(Toggle("Auto-hide the taskbar", () => _config.AutoHideTaskbar, v =>
         {
             SystemSettings.SetTaskbarAutoHide(v);

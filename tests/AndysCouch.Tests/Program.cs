@@ -99,6 +99,7 @@ var apps = new List<AppEntry>
 {
     new("Netflix", "4DF9E0F8.Netflix_mcm4njqhnhss8!Netflix.App"),
     new("Disney+", "Disney.37853FC22B2CE_6rarf9sa4v8jt!App"),
+    new("Amazon Prime Video for Windows", "AmazonVideo.PrimeVideo_pwbj9vvecjh7j!PWA"),
     new("Plex Media Server", @"{6D809377-6AF0-444B-8957-A3773F02200E}\Plex\Plex Media Server\Plex Media Server.exe"),
     new("Plex", "CAF9E577.Plex_aam28m9va5cke!App"),
     new("Plexamp", "plexamp.desktop"),
@@ -109,10 +110,11 @@ var apps = new List<AppEntry>
 var cfg = AppConfig.CreateDefault();
 Eq("Netflix", AppMatcher.FindBest(cfg.PinnedApps[0], apps)?.Name, "match netflix");
 Eq("Disney+", AppMatcher.FindBest(cfg.PinnedApps[1], apps)?.Name, "match disney");
-Eq("CAF9E577.Plex_aam28m9va5cke!App", AppMatcher.FindBest(cfg.PinnedApps[2], apps)?.Id, "plex skips media server");
+Eq("AmazonVideo.PrimeVideo_pwbj9vvecjh7j!PWA", AppMatcher.FindBest(cfg.PinnedApps[2], apps)?.Id, "match prime video");
+Eq("CAF9E577.Plex_aam28m9va5cke!App", AppMatcher.FindBest(cfg.PinnedApps[3], apps)?.Id, "plex skips media server");
 Eq(true, apps[0].IsStoreApp, "store app id");
-Eq(false, apps[2].IsStoreApp, "desktop app id");
-SeqEq(new[] { "Netflix", "Disney+", "Plex Media Server", "Plex", "Plexamp", "Calculator" },
+Eq(false, apps[3].IsStoreApp, "desktop app id");
+SeqEq(new[] { "Netflix", "Disney+", "Amazon Prime Video for Windows", "Plex Media Server", "Plex", "Plexamp", "Calculator" },
     apps.Where(a => !AppFilter.IsJunk(a)).Select(a => a.Name), "junk filter");
 
 // ---------- LaunchArgs ----------
@@ -134,7 +136,7 @@ Eq(0, RomScanner.Scan(new GameSystem { RomFolder = Path.Combine(tmp, "missing") 
 
 var store = new ConfigStore(Path.Combine(tmp, "cfg", "config.json"));
 var loaded = store.Load();
-Eq(3, loaded.PinnedApps.Count, "defaults written");
+Eq(4, loaded.PinnedApps.Count, "defaults written");
 loaded.Systems[0].RomFolder = @"D:\ROMs\GameCube";
 store.Save(loaded);
 Eq(@"D:\ROMs\GameCube", store.Load().Systems[0].RomFolder, "round trip");
@@ -142,8 +144,14 @@ File.WriteAllText(store.Path, "{ \"showAllApps\": false, \"systems\": [] }");
 var partial = store.Load();
 Eq(false, partial.ShowAllApps, "keeps user value");
 Eq(3, partial.Systems.Count, "fills missing systems");
+File.WriteAllText(store.Path, "{ \"pinnedApps\": [ { \"name\": \"Netflix\" }, { \"name\": \"Disney+\" }, { \"name\": \"Plex\" } ] }");
+var older = store.Load();
+SeqEq(new[] { "Netflix", "Disney+", "Prime Video", "Plex" }, older.PinnedApps.Select(p => p.Name), "older config gains prime video");
+older.PinnedApps.RemoveAll(p => p.Name == "Prime Video");
+store.Save(older);
+SeqEq(new[] { "Netflix", "Disney+", "Plex" }, store.Load().PinnedApps.Select(p => p.Name), "removed pin stays removed");
 File.WriteAllText(store.Path, "{ not json");
-Eq(3, store.Load().PinnedApps.Count, "broken file -> defaults");
+Eq(4, store.Load().PinnedApps.Count, "broken file -> defaults");
 Eq(true, File.Exists(store.Path + ".bak"), "broken file backed up");
 Directory.Delete(tmp, true);
 

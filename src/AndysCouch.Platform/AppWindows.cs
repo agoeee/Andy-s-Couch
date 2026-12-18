@@ -20,9 +20,9 @@ public static class AppWindows
         EnumWindows((hwnd, _) =>
         {
             if (!IsCandidate(hwnd)) return true;
-            int pid = GetAppProcessId(hwnd);
-            if (pid == 0 || pid == myPid) return true;
-            if (Matches(pid, target)) { found = hwnd; return false; }
+            GetWindowThreadProcessId(hwnd, out uint pid);
+            if (pid == myPid) return true;
+            if (Matches(hwnd, target)) { found = hwnd; return false; }
             return true;
         }, IntPtr.Zero);
         return found;
@@ -62,27 +62,78 @@ public static class AppWindows
     }
 
     /// <summary>
-    /// Restores the window, maximizes it (unless it's a game, which manages its own fullscreen),
-    /// and brings it to the front. Store apps then get switched to full screen with Win+Shift+Enter.
+    /// Restores the window, brings it to the front, and makes it borderless full screen over the whole
+    /// monitor (or just maximizes it). Games pass false for both, since they manage their own full screen.
     /// </summary>
-    public static async Task PresentAsync(IntPtr hwnd, bool maximize, bool storeFullScreen)
+    public static async Task PresentAsync(IntPtr hwnd, bool maximize, bool fullScreen)
     {
         if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
-        if (maximize && !CoversMonitor(hwnd)) ShowWindow(hwnd, SW_MAXIMIZE);
         WindowFocus.Bring(hwnd);
 
-        if (!storeFullScreen) return;
-        await Task.Delay(400).ConfigureAwait(false);
-        if (GetForegroundWindow() == hwnd && !CoversMonitor(hwnd))
+        if (fullScreen) await EnterFullScreenAsync(hwnd).ConfigureAwait(false);
+        else if (maximize && !IsFullScreen(hwnd)) ShowWindow(hwnd, SW_MAXIMIZE);
+    }
+
+    /// <summary>
+    /// Uses the app's own full screen where there is a shortcut for it, because that also hides title bars
+    /// the app draws itself. Everything else gets its window frame removed and is sized to the monitor.
+    /// </summary>
+    static async Task EnterFullScreenAsync(IntPtr hwnd)
+    {
+        byte[]? shortcut = ClassName(hwnd) switch
         {
-            // Windows' own "full screen" for Store apps: Win+Shift+Enter.
-            keybd_event(VK_LWIN, 0, 0, UIntPtr.Zero);
-            keybd_event(VK_SHIFT, 0, 0, UIntPtr.Zero);
-            keybd_event(VK_RETURN, 0, 0, UIntPtr.Zero);
-            keybd_event(VK_RETURN, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-            keybd_event(VK_SHIFT, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
-            keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+            // Edge and Chrome, web apps hosted by them (Netflix), and Electron apps.
+            var c when c.StartsWith("Chrome_WidgetWin_", StringComparison.Ordinal) => [VK_F11],
+            // Windows' own "full screen" for UWP Store apps.
+            "ApplicationFrameWindow" => [VK_LWIN, VK_SHIFT, VK_RETURN],
+            _ => null,
+        };
+
+        if (shortcut is not null)
+        {
+            // These shortcuts are toggles. Let a window that is already full screen finish restoring first,
+            // or pressing the keys would take it back out.
+            if (await WaitForFullScreenAsync(hwnd, TimeSpan.FromMilliseconds(500)).ConfigureAwait(false)) return;
+            if (GetForegroundWindow() == hwnd)
+            {
+                PressKeys(shortcut);
+                if (await WaitForFullScreenAsync(hwnd, TimeSpan.FromSeconds(2)).ConfigureAwait(false)) return;
+            }
         }
+
+        // Some apps put their frame or size back while they are still starting, so check that it stuck.
+        for (int attempt = 0; attempt < 3 && Exists(hwnd) && !IsFullScreen(hwnd); attempt++)
+        {
+            RemoveFrameAndCover(hwnd);
+            await Task.Delay(250).ConfigureAwait(false);
+        }
+    }
+
+    static async Task<bool> WaitForFullScreenAsync(IntPtr hwnd, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (!IsFullScreen(hwnd))
+        {
+            if (DateTime.UtcNow >= deadline || !Exists(hwnd)) return false;
+            await Task.Delay(50).ConfigureAwait(false);
+        }
+        return true;
+    }
+
+    static void RemoveFrameAndCover(IntPtr hwnd)
+    {
+        if (!TryGetMonitorRect(hwnd, out var m)) return;
+        if (IsZoomed(hwnd)) ShowWindow(hwnd, SW_RESTORE); // a maximized window is kept off the taskbar
+        long style = GetWindowLongPtr(hwnd, GWL_STYLE).ToInt64();
+        SetWindowLongPtr(hwnd, GWL_STYLE, new IntPtr(style & ~(WS_CAPTION | WS_THICKFRAME)));
+        SetWindowPos(hwnd, IntPtr.Zero, m.left, m.top, m.right - m.left, m.bottom - m.top,
+            SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+    }
+
+    static void PressKeys(byte[] keys)
+    {
+        foreach (var k in keys) keybd_event(k, 0, 0, UIntPtr.Zero);
+        foreach (var k in keys.Reverse()) keybd_event(k, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
     }
 
     public static void Minimize(IntPtr hwnd) => ShowWindow(hwnd, SW_MINIMIZE);
@@ -139,6 +190,17 @@ public static class AppWindows
         SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW));
     }
 
+    /// <summary>
+    /// Makes a window that hides others count as see-through (254/255 opaque, which looks solid). Edge and
+    /// Chrome ignore key presses, including F11, while a fully opaque window covers them completely.
+    /// </summary>
+    public static void SetSeeThrough(IntPtr hwnd, bool on)
+    {
+        var ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
+        SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(on ? ex | WS_EX_LAYERED : ex & ~WS_EX_LAYERED));
+        if (on) SetLayeredWindowAttributes(hwnd, 0, 254, LWA_ALPHA);
+    }
+
     // ---------------------------------------------------------------- matching
 
     static bool IsCandidate(IntPtr hwnd)
@@ -150,8 +212,43 @@ public static class AppWindows
         return GetWindowTextLength(hwnd) > 0;
     }
 
-    static bool Matches(int pid, WindowTarget target)
+    /// <summary>
+    /// True when the window's process is the app itself. False for web apps such as Netflix, whose window
+    /// belongs to the shared Edge browser process, so ending that process would close the user's browser too.
+    /// </summary>
+    public static bool OwnsProcess(IntPtr hwnd, WindowTarget target) => ProcessMatches(GetAppProcessId(hwnd), target);
+
+    static bool Matches(IntPtr hwnd, WindowTarget target)
     {
+        // The ID on the window itself is what the taskbar groups by, and it's the only thing that
+        // identifies web apps: their process is plain msedge.exe.
+        var windowId = WindowAppId(hwnd);
+        if (target.AppUserModelId is not null &&
+            string.Equals(windowId, target.AppUserModelId, StringComparison.OrdinalIgnoreCase))
+            return true;
+        // A Store web app's window is never the desktop program that happens to host it.
+        if (target.AppUserModelId is null && windowId?.Contains('!') == true) return false;
+        return ProcessMatches(GetAppProcessId(hwnd), target);
+    }
+
+    /// <summary>The app ID set on a window (System.AppUserModel.ID), or null if it has none.</summary>
+    static string? WindowAppId(IntPtr hwnd)
+    {
+        var iid = typeof(IPropertyStore).GUID;
+        if (SHGetPropertyStoreForWindow(hwnd, ref iid, out var store) != 0 || store is null) return null;
+        try
+        {
+            var key = PKEY_AppUserModel_ID;
+            if (store.GetValue(ref key, out var value) != 0) return null;
+            try { return value.vt == VT_LPWSTR ? Marshal.PtrToStringUni(value.p1) : null; }
+            finally { PropVariantClear(ref value); }
+        }
+        finally { Marshal.ReleaseComObject(store); }
+    }
+
+    static bool ProcessMatches(int pid, WindowTarget target)
+    {
+        if (pid == 0) return false;
         var h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
         if (h == IntPtr.Zero) return false;
         try
@@ -178,14 +275,24 @@ public static class AppWindows
         finally { CloseHandle(h); }
     }
 
-    static bool CoversMonitor(IntPtr hwnd)
+    /// <summary>
+    /// The window is exactly the size of its monitor and has no frame. Size alone isn't enough: Edge reopens
+    /// a web app at its last size, which can be the whole monitor with the title bar still showing.
+    /// </summary>
+    static bool IsFullScreen(IntPtr hwnd) =>
+        !IsIconic(hwnd) && !HasFrame(hwnd) && GetWindowRect(hwnd, out var r) && TryGetMonitorRect(hwnd, out var m) &&
+        r.left == m.left && r.top == m.top && r.right == m.right && r.bottom == m.bottom;
+
+    /// <summary>UWP frames are left out: Windows manages theirs and may keep the style bits in full screen.</summary>
+    static bool HasFrame(IntPtr hwnd) =>
+        (GetWindowLongPtr(hwnd, GWL_STYLE).ToInt64() & WS_CAPTION) == WS_CAPTION && ClassName(hwnd) != "ApplicationFrameWindow";
+
+    static bool TryGetMonitorRect(IntPtr hwnd, out RECT rect)
     {
-        if (!GetWindowRect(hwnd, out var r)) return false;
-        var mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         var mi = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
-        if (!GetMonitorInfo(mon, ref mi)) return false;
-        var m = mi.rcMonitor;
-        return r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom;
+        bool ok = GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), ref mi);
+        rect = mi.rcMonitor;
+        return ok;
     }
 
     static string ClassName(IntPtr hwnd)
@@ -205,19 +312,42 @@ public static class AppWindows
 
     const int SW_MAXIMIZE = 3, SW_MINIMIZE = 6, SW_RESTORE = 9;
     const uint GW_OWNER = 4;
-    const int GWL_EXSTYLE = -20;
-    const long WS_EX_TOOLWINDOW = 0x00000080, WS_EX_NOACTIVATE = 0x08000000;
+    const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
+    const long WS_CAPTION = 0x00C00000, WS_THICKFRAME = 0x00040000;
+    const long WS_EX_TOOLWINDOW = 0x00000080, WS_EX_NOACTIVATE = 0x08000000, WS_EX_LAYERED = 0x00080000;
+    const uint LWA_ALPHA = 2;
     const int DWMWA_CLOAKED = 14;
     const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
     const uint WM_CLOSE = 0x0010;
     const uint MONITOR_DEFAULTTONEAREST = 2;
-    const byte VK_LWIN = 0x5B, VK_SHIFT = 0x10, VK_RETURN = 0x0D;
+    const uint SWP_FRAMECHANGED = 0x0020, SWP_NOOWNERZORDER = 0x0200;
+    const byte VK_LWIN = 0x5B, VK_SHIFT = 0x10, VK_RETURN = 0x0D, VK_F11 = 0x7A;
     const uint KEYEVENTF_KEYUP = 0x0002;
 
+    const ushort VT_LPWSTR = 31;
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)] struct PROPERTYKEY { public Guid fmtid; public uint pid; }
+    [StructLayout(LayoutKind.Sequential)] struct PROPVARIANT { public ushort vt, r1, r2, r3; public IntPtr p1, p2; }
+
+    static readonly PROPERTYKEY PKEY_AppUserModel_ID = new() { fmtid = new("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), pid = 5 };
+
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPropertyStore
+    {
+        [PreserveSig] int GetCount(out uint count);
+        [PreserveSig] int GetAt(uint index, out PROPERTYKEY key);
+        [PreserveSig] int GetValue(ref PROPERTYKEY key, out PROPVARIANT value);
+    }
+
+    [DllImport("shell32.dll")] static extern int SHGetPropertyStoreForWindow(IntPtr hwnd, ref Guid iid, out IPropertyStore? store);
+    [DllImport("ole32.dll")] static extern int PropVariantClear(ref PROPVARIANT value);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint colorKey, byte alpha, uint flags);
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
     [DllImport("user32.dll")] static extern int GetWindowTextLength(IntPtr hwnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
