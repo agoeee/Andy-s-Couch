@@ -6,7 +6,7 @@ namespace AndysCouch.Platform;
 
 /// <summary>
 /// Reads Xbox-style (XInput) controllers about 60 times a second, even while another app has focus,
-/// and reports couch actions. Actions are raised on a background thread.
+/// merges in any other controllers passed to the constructor, and reports couch actions. Actions are raised on a background thread.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class GamepadPoller : IDisposable
@@ -23,11 +23,15 @@ public sealed class GamepadPoller : IDisposable
 
     public event Action<PadAction>? Action;
 
-    /// <summary>False if XInput isn't available (very old Windows); the couch then works with keyboard and mouse only.</summary>
+    /// <summary>False if XInput isn't available (very old Windows); other controllers, keyboard and mouse still work.</summary>
     public bool Available { get; private set; } = true;
 
-    public GamepadPoller()
+    readonly Func<PadState>? _extra;
+
+    /// <param name="extra">Other controllers to merge in, e.g. PlayStation and Switch pads read through Raw Input.</param>
+    public GamepadPoller(Func<PadState>? extra = null)
     {
+        _extra = extra;
         _thread = new Thread(Loop) { IsBackground = true, Name = "AndysCouch gamepad" };
         _thread.Start();
     }
@@ -37,15 +41,23 @@ public sealed class GamepadPoller : IDisposable
         while (_running)
         {
             var now = _clock.Elapsed;
-            PadState combined;
-            try
+            var combined = new PadState();
+            if (Available)
             {
-                combined = ReadAll(now);
+                try
+                {
+                    combined = ReadAll(now);
+                }
+                catch (DllNotFoundException)
+                {
+                    Available = false; // no XInput: other controllers still work
+                }
             }
-            catch (DllNotFoundException)
+
+            if (_extra is not null)
             {
-                Available = false;
-                return;
+                try { combined = combined.Or(_extra()); }
+                catch (Exception) { /* keep going with XInput only */ }
             }
 
             foreach (var a in _repeater.Update(combined, now))

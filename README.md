@@ -42,13 +42,17 @@ Install Netflix, Disney+ and Plex from the Microsoft Store. A pinned tile for an
 
 ## Controls
 
-| Controller | Keyboard | Does |
-|---|---|---|
-| D-pad / left stick | Arrow keys | Move |
-| A | Enter | Open |
-| B | Esc | Back (closes Settings) |
-| Start | S | Settings |
-| Hold **View + Start** for 1 second | **Ctrl+Alt+Home** | Close the game or app and return to the couch. Works from inside games and apps. |
+Works with controllers over **Bluetooth or USB**: Xbox, PlayStation (DualShock 4, DualSense, DualSense Edge), Switch Pro, and most other gamepads (8BitDo, Logitech and similar).
+
+| Xbox | PlayStation | Switch Pro | Keyboard | Does |
+|---|---|---|---|---|
+| D-pad / left stick | D-pad / left stick | D-pad / left stick | Arrow keys | Move |
+| A | Cross | A | Enter | Open |
+| B | Circle | B | Esc | Back (closes Settings) |
+| Start | Options | + | S | Settings |
+| Hold **View + Start** for 1 second | Hold **Share/Create + Options**, or press **PS** | Hold **- and +**, or press **Home** | **Ctrl+Alt+Home** | Close the game or app and return to the couch. Works from inside games and apps. |
+
+Other controllers use the usual DirectInput button order: button 2 = open, 3 = back, 9 = select, 10 = start, 13 = home.
 
 The mouse works too: hover to select, click to open, scroll wheel to change rows. The cursor hides itself after a few seconds.
 
@@ -90,4 +94,4 @@ tests/AndysCouch.Tests    Tests for Core
 - Apps come from `shell:AppsFolder` (the same list `Get-StartApps` shows), so nothing needs looking up by hand.
 - App tiles use each app's own artwork. Store apps (Netflix, Disney+, Plex from the Store) show the wide tile banner and tile color from their package's `AppxManifest.xml`, picking the sharpest image the package has. Desktop apps show their full-size Windows icon.
 - Store apps are started with `IApplicationActivationManager`. That returns the process ID, so the couch knows when the app closes.
-- The controller is read with XInput, which works while another app is in front. That's what makes View + Start work from inside a game.
+- Xbox controllers are read with XInput. PlayStation, Switch Pro and other controllers are read through Windows Raw Input with `RIDEV_INPUTSINK`, decoding their USB and Bluetooth report formats (including the extended ones emulators switch them to). Both keep working while another app is in front, which is what makes "back to the couch" work from inside a game. (Windows.Gaming.Input would stop at the edge of the window.)

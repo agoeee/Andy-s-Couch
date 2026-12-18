@@ -194,7 +194,7 @@
                     <TextBlock x:Name="HeroTitle" FontSize="60" FontWeight="Bold" TextTrimming="CharacterEllipsis" />
                     <TextBlock x:Name="HeroSubtitle" FontSize="24" Opacity="0.75" Margin="2,6,0,0" />
                     <TextBlock x:Name="HeroHint" FontSize="17" Opacity="0.5" Margin="2,22,0,0"
-                               Text="A  Open      Start  Settings      Hold View + Start  Back to the couch" />
+                               Text="A  Open      Start  Settings      Hold View + Start (or press PS / Home)  Back to the couch" />
                 </StackPanel>
                 <Border Grid.Column="1" CornerRadius="12" Margin="24,0,0,0" VerticalAlignment="Center"
                         ClipToBounds="True">

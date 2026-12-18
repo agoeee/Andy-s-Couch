@@ -196,5 +196,62 @@ Eq(Path.Combine(main, "Assets", "Square44x44Logo.targetsize-256.png"),
 Eq<string?>(null, StoreManifest.ResolveAsset(roots, @"Assets\Nope.png"), "missing asset");
 Directory.Delete(pkg, true);
 
+// ---------- HidPadParser ----------
+byte[] Report(int length, params (int index, int value)[] set)
+{
+    var r = new byte[length];
+    // sticks centred
+    for (int i = 0; i < length; i++) r[i] = 0;
+    foreach (var (i, v) in set) r[i] = (byte)v;
+    return r;
+}
+const ushort DS4 = 0x09CC, DS5 = 0x0CE6, ProCon = 0x2009;
+
+// DS4 over USB: report 0x01, sticks at 1-4, buttons at 5. Hat 8 = released.
+var ds4Idle = Report(64, (0, 0x01), (1, 128), (2, 128), (3, 128), (4, 128), (5, 0x08));
+Eq(new PadState(), HidPadParser.Parse(HidPadParser.SonyVendor, DS4, ds4Idle), "ds4 idle");
+var ds4Cross = Report(64, (0, 0x01), (1, 128), (2, 128), (3, 128), (4, 128), (5, 0x28));
+Eq(new PadState() with { A = true }, HidPadParser.Parse(HidPadParser.SonyVendor, DS4, ds4Cross), "ds4 cross");
+var ds4Up = Report(64, (0, 0x01), (1, 128), (2, 128), (3, 128), (4, 128), (5, 0x00));
+Eq(new PadState() with { Up = true }, HidPadParser.Parse(HidPadParser.SonyVendor, DS4, ds4Up), "ds4 dpad up");
+// DS4 over Bluetooth, full report 0x11: sticks at 3-6, buttons at 7; Share+Options+PS.
+var ds4Bt = Report(78, (0, 0x11), (3, 128), (4, 128), (5, 128), (6, 128), (7, 0x08), (8, 0x30), (9, 0x01));
+Eq(new PadState() with { Start = true, View = true, Guide = true }, HidPadParser.Parse(HidPadParser.SonyVendor, DS4, ds4Bt), "ds4 bt full");
+// DualSense over USB: buttons at 8; Circle + stick left.
+var ds5Usb = Report(64, (0, 0x01), (1, 10), (2, 128), (3, 128), (4, 128), (8, 0x48));
+Eq(new PadState() with { B = true, Left = true }, HidPadParser.Parse(HidPadParser.SonyVendor, DS5, ds5Usb), "ds5 usb");
+// DualSense over Bluetooth, short default report: like DS4 (buttons at 5); hat 2 = right.
+var ds5Short = Report(10, (0, 0x01), (1, 128), (2, 128), (3, 128), (4, 128), (5, 0x02));
+Eq(new PadState() with { Right = true }, HidPadParser.Parse(HidPadParser.SonyVendor, DS5, ds5Short), "ds5 bt short");
+// DualSense over Bluetooth, full report 0x31: sticks at 2-5, buttons at 9; hat 5 = down-left; Options.
+var ds5Bt = Report(78, (0, 0x31), (2, 128), (3, 128), (4, 128), (5, 128), (9, 0x05), (10, 0x20));
+Eq(new PadState() with { Down = true, Left = true, Start = true }, HidPadParser.Parse(HidPadParser.SonyVendor, DS5, ds5Bt), "ds5 bt full");
+Eq<PadState?>(null, HidPadParser.Parse(HidPadParser.SonyVendor, DS5, Report(10, (0, 0x05))), "ignore output/feature reports");
+
+// Switch Pro, full report 0x30: buttons at 3-5, left stick packed 12-bit at 6-8 (centre 2048).
+byte[] SwitchFull(int right, int shared, int left, int sx = 2048, int sy = 2048) =>
+    Report(49, (0, 0x30), (3, right), (4, shared), (5, left),
+        (6, sx & 0xFF), (7, ((sx >> 8) & 0x0F) | ((sy & 0x0F) << 4)), (8, sy >> 4));
+Eq(new PadState(), HidPadParser.Parse(HidPadParser.NintendoVendor, ProCon, SwitchFull(0, 0, 0)), "procon idle");
+Eq(new PadState() with { A = true }, HidPadParser.Parse(HidPadParser.NintendoVendor, ProCon, SwitchFull(0x08, 0, 0)), "procon A");
+Eq(new PadState() with { B = true, Up = true }, HidPadParser.Parse(HidPadParser.NintendoVendor, ProCon, SwitchFull(0x04, 0, 0x02)), "procon B + up");
+Eq(new PadState() with { Start = true, View = true, Guide = true }, HidPadParser.Parse(HidPadParser.NintendoVendor, ProCon, SwitchFull(0, 0x13, 0)), "procon + - home");
+Eq(new PadState() with { Up = true, Right = true }, HidPadParser.Parse(HidPadParser.NintendoVendor, ProCon, SwitchFull(0, 0, 0, 3500, 3500)), "procon stick up-right");
+// Switch Pro, simple report 0x3F.
+Eq(new PadState() with { A = true, Left = true }, HidPadParser.Parse(HidPadParser.NintendoVendor, ProCon, Report(12, (0, 0x3F), (1, 0x02), (3, 6))), "procon simple");
+
+// Generic HID pad.
+Eq(new PadState() with { A = true, Start = true }, HidPadParser.FromGeneric(new[] { 2, 10 }, null, 0, 0), "generic buttons");
+Eq(new PadState() with { Up = true, Left = true }, HidPadParser.FromGeneric(Array.Empty<int>(), 7, null, null), "generic hat");
+Eq(new PadState() with { Down = true }, HidPadParser.FromGeneric(Array.Empty<int>(), 8, 0.1, 0.9), "generic stick, released hat");
+Eq(true, HidPadParser.IsKnown(HidPadParser.SonyVendor, DS5), "sony known");
+Eq(false, HidPadParser.IsKnown(0x2DC8, 0x6001), "8bitdo generic");
+
+// PS / Home button -> Home action; Or() combines controllers.
+var rep2 = new InputRepeater();
+SeqEq(new[] { PadAction.Home }, rep2.Update(new PadState() with { Guide = true }, T(0)), "guide -> home");
+SeqEq(Array.Empty<PadAction>(), rep2.Update(new PadState() with { Guide = true }, T(100)), "guide once");
+Eq(new PadState() with { A = true, Up = true }, (new PadState() with { A = true }).Or(new PadState() with { Up = true }), "or");
+
 Console.WriteLine($"{passed} passed, {failed} failed");
 return failed == 0 ? 0 : 1;

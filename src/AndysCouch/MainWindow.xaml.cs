@@ -28,6 +28,7 @@ public partial class MainWindow : Window
     readonly DispatcherTimer _cursorTimer = new() { Interval = TimeSpan.FromSeconds(3) };
 
     GamepadPoller? _gamepad;
+    RawInputGamepads? _rawPads;
     IntPtr _hwnd;
     List<RowVm> _rows = new();
     TileVm? _focused;
@@ -60,7 +61,13 @@ public partial class MainWindow : Window
 
         _config.LaunchAtLogin = SystemSettings.IsLaunchAtLogin();
 
-        _gamepad = new GamepadPoller();
+        // PlayStation, Switch Pro and other non-Xbox controllers (Bluetooth or USB).
+        _rawPads = new RawInputGamepads();
+        if (!_rawPads.Register(_hwnd))
+            Debug.WriteLine("Raw Input registration failed; only Xbox controllers will work.");
+
+        var rawPads = _rawPads;
+        _gamepad = new GamepadPoller(() => rawPads.Current);
         _gamepad.Action += a => Dispatcher.InvokeAsync(() => OnPadAction(a));
 
         UpdateClock();
@@ -74,12 +81,17 @@ public partial class MainWindow : Window
     {
         GlobalHotkey.Unregister(_hwnd, HomeHotkeyId);
         _gamepad?.Dispose();
+        _rawPads?.Dispose();
         _boxArt.Dispose();
         Mouse.OverrideCursor = null;
     }
 
     IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        // Controller reports arrive here even while a game is in front. Left unhandled so Windows cleans up.
+        if (msg is RawInputGamepads.WM_INPUT or RawInputGamepads.WM_INPUT_DEVICE_CHANGE)
+            _rawPads?.Handle(msg, wParam, lParam);
+
         if (msg == GlobalHotkey.WM_HOTKEY && wParam.ToInt32() == HomeHotkeyId)
         {
             handled = true;

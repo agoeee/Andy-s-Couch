@@ -3,10 +3,18 @@ namespace AndysCouch.Core;
 /// <summary>What the couch does, independent of controller or keyboard.</summary>
 public enum PadAction { Up, Down, Left, Right, Select, Back, Menu, Home }
 
-/// <summary>Raw controller state (all connected controllers combined).</summary>
+/// <summary>
+/// Raw controller state (all connected controllers combined), in Xbox terms: A = confirm, B = back,
+/// Start = menu, View = the small left button, Guide = the PlayStation / Switch Home button.
+/// </summary>
 public readonly record struct PadState(
     bool Up, bool Down, bool Left, bool Right,
-    bool A, bool B, bool Start, bool View);
+    bool A, bool B, bool Start, bool View, bool Guide = false)
+{
+    public PadState Or(PadState o) => new(
+        Up || o.Up, Down || o.Down, Left || o.Left, Right || o.Right,
+        A || o.A, B || o.B, Start || o.Start, View || o.View, Guide || o.Guide);
+}
 
 /// <summary>
 /// Turns raw controller states into actions: held directions repeat, A and B fire once,
@@ -35,6 +43,9 @@ public sealed class InputRepeater
         Direction(1, s.Down && !comboHeld, PadAction.Down);
         Direction(2, s.Left && !comboHeld, PadAction.Left);
         Direction(3, s.Right && !comboHeld, PadAction.Right);
+
+        // The PlayStation / Switch Home button goes straight back to the couch.
+        if (s.Guide && !_prev.Guide) actions.Add(PadAction.Home);
 
         if (s.A && !_prev.A && !comboHeld) actions.Add(PadAction.Select);
         if (s.B && !_prev.B && !comboHeld) actions.Add(PadAction.Back);
