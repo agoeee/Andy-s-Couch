@@ -50,7 +50,23 @@ Works with controllers over **Bluetooth or USB**: Xbox, PlayStation (DualShock 4
 | A | Cross | A | Enter | Open |
 | B | Circle | B | Esc | Back (closes Settings) |
 | Start | Options | + | S | Settings |
-| Hold **View + Start** for 1 second | Hold **Share/Create + Options**, or press **PS** | Hold **- and +**, or press **Home** | **Ctrl+Alt+Home** | Close the game or app and return to the couch. Works from inside games and apps. |
+
+### Inside an app or game
+
+Opening a tile brings the app up maximized (Store apps like Netflix go full screen). If it's already running, its existing window comes to the front instead of a second copy. Andy's Couch minimizes itself.
+
+There's a hidden menu over whatever you opened:
+
+- **Move the mouse** and it slides down from the top for a few seconds, or
+- **press PS / Home**, **hold View + Start** (Share/Create + Options, - and +), or press **Ctrl+Alt+Home** to open it until you choose.
+
+| Menu option | Does |
+|---|---|
+| Back to Andy's Couch | Minimizes the app (it keeps running) and shows the couch. Opening its tile again brings it right back. |
+| Close *app* | Closes the app or game the way its own X button would, then shows the couch. |
+| Keep watching / Keep playing | Hides the menu. |
+
+When you quit an app or game yourself, the couch comes back on its own.
 
 Other controllers use the usual DirectInput button order: button 2 = open, 3 = back, 9 = select, 10 = start, 13 = home.
 

@@ -33,6 +33,12 @@ public partial class MainWindow : Window
     List<RowVm> _rows = new();
     TileVm? _focused;
     LaunchSession? _session;
+    OverlayWindow? _overlay;
+    readonly DispatcherTimer _watch = new() { Interval = TimeSpan.FromMilliseconds(150) };
+    int _cursorX, _cursorY;
+    bool _cursorKnown;
+    bool _launching;
+    static readonly TimeSpan LaunchTimeout = TimeSpan.FromSeconds(25);
     Dictionary<string, List<RomEntry>> _romsBySystem = new();
     int _loadGeneration;
 
@@ -70,6 +76,12 @@ public partial class MainWindow : Window
         _gamepad = new GamepadPoller(() => rawPads.Current);
         _gamepad.Action += a => Dispatcher.InvokeAsync(() => OnPadAction(a));
 
+        _overlay = new OverlayWindow();
+        _overlay.BackToCouch += BackToCouch;
+        _overlay.CloseApp += () => { if (_session is { } s) _ = CloseSessionAsync(s); };
+        _watch.Tick += Watch_Tick;
+        _watch.Start();
+
         UpdateClock();
         _clock.Start();
         _cursorTimer.Start();
@@ -80,6 +92,8 @@ public partial class MainWindow : Window
     void Window_Closed(object? sender, EventArgs e)
     {
         GlobalHotkey.Unregister(_hwnd, HomeHotkeyId);
+        _watch.Stop();
+        _overlay?.Close();
         _gamepad?.Dispose();
         _rawPads?.Dispose();
         _boxArt.Dispose();
@@ -95,7 +109,7 @@ public partial class MainWindow : Window
         if (msg == GlobalHotkey.WM_HOTKEY && wParam.ToInt32() == HomeHotkeyId)
         {
             handled = true;
-            _ = ReturnHomeAsync();
+            HomePressed();
         }
         return IntPtr.Zero;
     }
@@ -381,15 +395,39 @@ public partial class MainWindow : Window
 
     void OnPadAction(PadAction action)
     {
-        // Home works from anywhere, even when a game or app is in front.
+        // While the hidden menu is open over an app, the controller drives the menu.
+        if (_overlay is { IsOpen: true, Sticky: true } && action != PadAction.Home)
+        {
+            _overlay.HandlePad(action);
+            return;
+        }
+
+        // PS / Home button, or holding View + Start: works from anywhere.
         if (action == PadAction.Home)
         {
-            _ = ReturnHomeAsync();
+            HomePressed();
             return;
         }
         if (!IsActive) return;
         HideCursor();
         HandleAction(action);
+    }
+
+    /// <summary>
+    /// Home (controller or Ctrl+Alt+Home): over an app or game it opens the hidden menu (or hides it again);
+    /// anywhere else it just brings the couch back.
+    /// </summary>
+    void HomePressed()
+    {
+        if (IsCouchInFront()) return;
+        var s = _session;
+        if (s is not null && _overlay is not null)
+        {
+            if (_overlay.IsOpen && _overlay.Sticky) _overlay.HideMenu();
+            else _overlay.ShowFor(s.Title, s.IsGame, sticky: true);
+            return;
+        }
+        ShowCouch();
     }
 
     void HandleAction(PadAction action)
@@ -483,6 +521,8 @@ public partial class MainWindow : Window
 
     async Task ActivateAsync(TileVm tile)
     {
+        if (_launching) return;
+        _launching = true;
         try
         {
             switch (tile.Kind)
@@ -498,8 +538,7 @@ public partial class MainWindow : Window
 
                 case TileKind.PinnedApp:
                 case TileKind.App:
-                    ShowToast($"Opening {tile.Title}…");
-                    StartSession(Launcher.LaunchApp(tile.App!));
+                    await OpenAppAsync(tile.Title, tile.App!);
                     return;
 
                 case TileKind.Game:
@@ -516,8 +555,7 @@ public partial class MainWindow : Window
                         await LoadContentAsync();
                         return;
                     }
-                    ShowToast($"Starting {tile.Title}…");
-                    StartSession(Launcher.LaunchGame(emulator, tile.Rom));
+                    await OpenGameAsync(emulator, tile.Rom);
                     return;
             }
         }
@@ -526,51 +564,195 @@ public partial class MainWindow : Window
             App.Log(ex);
             ShowToast($"Couldn't open {tile.Title}: {ex.Message}");
         }
+        finally
+        {
+            _launching = false;
+        }
     }
 
-    void StartSession(LaunchSession session)
+    /// <summary>Brings up the app if it's already running; otherwise starts it and waits for its window.</summary>
+    async Task OpenAppAsync(string title, AppEntry app)
     {
+        var target = Launcher.TargetFor(app);
+        if (target is not null)
+        {
+            var existing = AppWindows.Find(target);
+            if (existing != IntPtr.Zero)
+            {
+                var found = new LaunchSession
+                {
+                    Title = title, IsGame = false, Target = target, Window = existing,
+                    Process = AppWindows.TryGetProcess(AppWindows.GetAppProcessId(existing)),
+                };
+                _session = found;
+                await PresentSessionAsync(found, app.IsStoreApp);
+                return;
+            }
+        }
+
+        ShowToast($"Opening {title}…");
+        var session = Launcher.LaunchApp(app);
         _session = session;
-        var p = session.Process;
-        if (p is null) return;
-        try
+
+        var window = session.Target is not null
+            ? await AppWindows.WaitForAsync(session.Target, LaunchTimeout)
+            : await AppWindows.WaitForNewForegroundAsync(_hwnd, LaunchTimeout);
+        if (!ReferenceEquals(_session, session)) return;
+        if (window == IntPtr.Zero)
         {
-            p.EnableRaisingEvents = true;
-            p.Exited += (_, _) => Dispatcher.InvokeAsync(() => OnSessionExited(session));
+            ShowToast($"{title} is taking a long time to open.");
+            return;
         }
-        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
+
+        session.Window = window;
+        session.Process ??= AppWindows.TryGetProcess(AppWindows.GetAppProcessId(window));
+        await PresentSessionAsync(session, app.IsStoreApp);
+    }
+
+    /// <summary>Brings up the game if it's already running; otherwise closes any other game and starts this one.</summary>
+    async Task OpenGameAsync(EmulatorConfig emulator, RomEntry rom)
+    {
+        if (_session is { IsGame: true } running)
         {
-            // Can't watch this process; Hold View + Start or Ctrl+Alt+Home still brings the couch back.
+            if (string.Equals(running.RomPath, rom.Path, StringComparison.OrdinalIgnoreCase) && IsSessionAlive(running))
+            {
+                await PresentSessionAsync(running, storeApp: false);
+                return;
+            }
+            // One game at a time: close the other one first.
+            await CloseSessionAsync(running, showCouch: false);
+        }
+
+        ShowToast($"Starting {rom.DisplayTitle}…");
+        var session = Launcher.LaunchGame(emulator, rom);
+        _session = session;
+
+        var window = await AppWindows.WaitForAsync(session.Target!, LaunchTimeout);
+        if (!ReferenceEquals(_session, session)) return;
+        if (window == IntPtr.Zero)
+        {
+            if (session.Process is { HasExited: true })
+            {
+                _session = null;
+                ShowToast($"{emulator.Name} closed right away. Check its settings, or try {rom.DisplayTitle} in {emulator.Name} directly.");
+            }
+            return;
+        }
+        session.Window = window;
+        await PresentSessionAsync(session, storeApp: false);
+    }
+
+    /// <summary>Puts the app's window in front (maximized, or full screen for Store apps) and gets the couch out of the way.</summary>
+    async Task PresentSessionAsync(LaunchSession session, bool storeApp)
+    {
+        _overlay?.HideMenu();
+        await AppWindows.PresentAsync(session.Window,
+            maximize: !session.IsGame,
+            storeFullScreen: storeApp && _config.FullScreenStoreApps);
+        if (!ReferenceEquals(_session, session)) return;
+        WindowState = WindowState.Minimized;
+    }
+
+    /// <summary>Hidden menu: "Back to Andy's Couch". The app keeps running, minimized.</summary>
+    void BackToCouch()
+    {
+        var s = _session;
+        if (s is not null && AppWindows.Exists(s.Window)) AppWindows.Minimize(s.Window);
+        ShowCouch();
+    }
+
+    /// <summary>Asks the app to close like its own X button would, and ends it if it doesn't.</summary>
+    async Task CloseSessionAsync(LaunchSession session, bool showCouch = true)
+    {
+        _overlay?.HideMenu();
+        if (ReferenceEquals(_session, session)) _session = null;
+
+        if (AppWindows.Exists(session.Window)) AppWindows.RequestClose(session.Window);
+        var deadline = DateTime.UtcNow + (session.IsGame ? TimeSpan.FromSeconds(4) : TimeSpan.FromSeconds(3));
+        while (DateTime.UtcNow < deadline && IsSessionAlive(session))
+            await Task.Delay(150);
+
+        if (IsSessionAlive(session) && session.Process is { } p)
+        {
+            try { if (!p.HasExited) p.Kill(entireProcessTree: true); }
+            catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        }
+        if (showCouch) ShowCouch();
+    }
+
+    static bool IsSessionAlive(LaunchSession s)
+    {
+        if (s.Window != IntPtr.Zero) return AppWindows.Exists(s.Window);
+        try { return s.Process is { HasExited: false }; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    bool IsCouchInFront()
+    {
+        if (WindowState == WindowState.Minimized) return false;
+        var fg = AppWindows.Foreground();
+        return fg == _hwnd || IsActive;
+    }
+
+    /// <summary>Restores the couch to full screen and puts it in front.</summary>
+    void ShowCouch()
+    {
+        _overlay?.HideMenu();
+        if (WindowState == WindowState.Minimized) WindowState = WindowState.Maximized;
+        WindowFocus.Bring(_hwnd);
+        Activate();
+    }
+
+    /// <summary>
+    /// Runs every 150 ms: notices when the app or game has closed (then shows the couch),
+    /// follows apps that swap their splash window for a main window, and shows the hidden
+    /// menu when the mouse moves over a running app.
+    /// </summary>
+    void Watch_Tick(object? sender, EventArgs e)
+    {
+        var s = _session;
+        bool moved = CursorMoved();
+        if (s is null || s.Window == IntPtr.Zero)
+        {
+            if (s is null && _overlay is { IsOpen: true }) _overlay.HideMenu();
+            return;
+        }
+
+        if (!AppWindows.IsShown(s.Window))
+        {
+            // The window closed or hid itself. Apps often swap a splash window for the real one, so look again.
+            var replacement = s.Target is null ? IntPtr.Zero : AppWindows.Find(s.Target);
+            if (replacement != IntPtr.Zero)
+            {
+                s.Window = replacement;
+            }
+            else if (!AppWindows.Exists(s.Window))
+            {
+                _session = null;
+                if (!IsCouchInFront()) ShowCouch();
+                return;
+            }
+        }
+
+        if (IsCouchInFront() || _overlay is null)
+        {
+            if (_overlay is { IsOpen: true }) _overlay.HideMenu();
+            return;
+        }
+
+        if (moved)
+        {
+            if (_overlay.IsOpen) _overlay.NoteMouseActivity();
+            else _overlay.ShowFor(s.Title, s.IsGame, sticky: false);
         }
     }
 
-    void OnSessionExited(LaunchSession session)
+    bool CursorMoved()
     {
-        if (!ReferenceEquals(session, _session)) return;
-        _session = null;
-        var ranFor = DateTime.UtcNow - session.StartedUtc;
-
-        // Some desktop apps start a helper and exit right away; don't jump back over the real app.
-        if (!session.IsGame && ranFor < TimeSpan.FromSeconds(5)) return;
-
-        WindowFocus.Bring(_hwnd);
-        Activate();
-        if (session.IsGame && ranFor < TimeSpan.FromSeconds(5))
-            ShowToast($"The emulator closed right away. Check its settings, or try {session.Title} in the emulator directly.");
-    }
-
-    /// <summary>Hold View + Start (or Ctrl+Alt+Home): close what's running and come back to the couch.</summary>
-    async Task ReturnHomeAsync()
-    {
-        var session = _session;
-        _session = null;
-        if (session?.Process is not null)
-        {
-            ShowToast($"Closing {session.Title}…");
-            await Launcher.CloseAsync(session, session.IsGame ? TimeSpan.FromSeconds(4) : TimeSpan.FromSeconds(2));
-        }
-        WindowFocus.Bring(_hwnd);
-        Activate();
+        if (!AppWindows.CursorPosition(out int x, out int y)) return false;
+        bool moved = _cursorKnown && Math.Abs(x - _cursorX) + Math.Abs(y - _cursorY) > 6;
+        _cursorX = x; _cursorY = y; _cursorKnown = true;
+        return moved;
     }
 
     // ---------------------------------------------------------------- settings
@@ -622,6 +804,7 @@ public partial class MainWindow : Window
             SystemSettings.SetLaunchAtLogin(v, Environment.ProcessPath ?? "");
             _config.LaunchAtLogin = v;
         }));
+        _settings.Add(Toggle("Full screen for Store apps", () => _config.FullScreenStoreApps, v => _config.FullScreenStoreApps = v));
         _settings.Add(Toggle("Auto-hide the taskbar", () => _config.AutoHideTaskbar, v =>
         {
             SystemSettings.SetTaskbarAutoHide(v);

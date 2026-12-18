@@ -9,6 +9,8 @@ public sealed class AppConfig
     public bool ShowAllApps { get; set; } = true;
     public bool LaunchAtLogin { get; set; }
     public bool AutoHideTaskbar { get; set; }
+    /// <summary>Switch Store apps (Netflix, Disney+…) to Windows full screen when they open, not just maximized.</summary>
+    public bool FullScreenStoreApps { get; set; } = true;
 
     public static AppConfig CreateDefault() => new()
     {

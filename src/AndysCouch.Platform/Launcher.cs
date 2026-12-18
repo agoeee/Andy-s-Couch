@@ -6,12 +6,19 @@ using AndysCouch.Core;
 
 namespace AndysCouch.Platform;
 
-/// <summary>A running app or game that Andy's Couch started. Process is null when Windows didn't say which process it is.</summary>
+/// <summary>An app or game Andy's Couch started (or found already running).</summary>
 public sealed class LaunchSession
 {
     public required string Title { get; init; }
     public required bool IsGame { get; init; }
-    public Process? Process { get; init; }
+    /// <summary>How to find this app's window; null when Windows gives no way to identify it.</summary>
+    public WindowTarget? Target { get; init; }
+    /// <summary>Set for games so launching the same game again reuses the running emulator.</summary>
+    public string? RomPath { get; init; }
+    /// <summary>The app's process, when known (not ApplicationFrameHost).</summary>
+    public Process? Process { get; set; }
+    /// <summary>The app's main window once it has appeared.</summary>
+    public IntPtr Window { get; set; }
     public DateTime StartedUtc { get; } = DateTime.UtcNow;
 }
 
@@ -25,7 +32,7 @@ public static partial class Launcher
         {
             var pid = TryActivateStoreApp(app.Id);
             if (pid is not null)
-                return new LaunchSession { Title = app.Name, IsGame = false, Process = TryGetProcess(pid.Value) };
+                return new LaunchSession { Title = app.Name, IsGame = false, Target = TargetFor(app), Process = TryGetProcess(pid.Value) };
         }
         else
         {
@@ -37,13 +44,23 @@ public static partial class Launcher
                     UseShellExecute = true,
                     WorkingDirectory = Path.GetDirectoryName(exe) ?? "",
                 });
-                return new LaunchSession { Title = app.Name, IsGame = false, Process = p };
+                return new LaunchSession { Title = app.Name, IsGame = false, Target = TargetFor(app), Process = p };
             }
         }
 
         // Works for anything in the Start menu, but Windows doesn't tell us the process.
         Process.Start(new ProcessStartInfo("explorer.exe", "shell:AppsFolder\\" + app.Id) { UseShellExecute = true });
-        return new LaunchSession { Title = app.Name, IsGame = false };
+        return new LaunchSession { Title = app.Name, IsGame = false, Target = TargetFor(app) };
+    }
+
+    /// <summary>How to recognise an app's windows: Store apps by their app ID, desktop apps by their .exe.</summary>
+    public static WindowTarget? TargetFor(AppEntry app)
+    {
+        if (app.IsStoreApp) return new WindowTarget(app.Id, null);
+        var exe = ResolveDesktopPath(app.Id);
+        if (exe is not null && exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return new WindowTarget(null, exe);
+        // Desktop apps with an explicit app ID (no path) can still be matched by that ID.
+        return app.Id.Contains('\\') ? null : new WindowTarget(app.Id, null);
     }
 
     /// <summary>Starts an emulator with a game.</summary>
@@ -54,7 +71,11 @@ public static partial class Launcher
             UseShellExecute = false,
             WorkingDirectory = Path.GetDirectoryName(emulator.ExePath) ?? "",
         });
-        return new LaunchSession { Title = rom.DisplayTitle, IsGame = true, Process = p };
+        return new LaunchSession
+        {
+            Title = rom.DisplayTitle, IsGame = true, Process = p, RomPath = rom.Path,
+            Target = new WindowTarget(null, emulator.ExePath),
+        };
     }
 
     /// <summary>Opens the Microsoft Store search for an app that isn't installed.</summary>
