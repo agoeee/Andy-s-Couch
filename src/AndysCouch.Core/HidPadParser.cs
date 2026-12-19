@@ -51,7 +51,8 @@ public static class HidPadParser
             B: (b0 & 0x40) != 0,      // Circle
             Start: (b1 & 0x20) != 0,  // Options
             View: (b1 & 0x10) != 0,   // Share / Create
-            Guide: (b2 & 0x01) != 0); // PS button
+            Guide: (b2 & 0x01) != 0,  // PS button
+            L1: (b1 & 0x01) != 0, R1: (b1 & 0x02) != 0);
     }
 
     static PadState? Switch(ReadOnlySpan<byte> r)
@@ -72,7 +73,8 @@ public static class HidPadParser
                     B: (right & 0x04) != 0,     // B
                     Start: (shared & 0x02) != 0, // +
                     View: (shared & 0x01) != 0,  // -
-                    Guide: (shared & 0x10) != 0); // Home
+                    Guide: (shared & 0x10) != 0, // Home
+                    L1: (left & 0x40) != 0, R1: (right & 0x40) != 0);
             }
             case 0x3F when r.Length >= 4: // simple Bluetooth report (the controller's default)
             {
@@ -80,7 +82,8 @@ public static class HidPadParser
                 var (hu, hr, hd, hl) = Hat(r[3]);
                 return new PadState(hu, hd, hl, hr,
                     A: (b0 & 0x02) != 0, B: (b0 & 0x01) != 0,
-                    Start: (b1 & 0x02) != 0, View: (b1 & 0x01) != 0, Guide: (b1 & 0x10) != 0);
+                    Start: (b1 & 0x02) != 0, View: (b1 & 0x01) != 0, Guide: (b1 & 0x10) != 0,
+                    L1: (b0 & 0x10) != 0, R1: (b0 & 0x20) != 0);
             }
             default:
                 return null;
@@ -89,7 +92,7 @@ public static class HidPadParser
 
     /// <summary>
     /// Maps a generic HID gamepad (8BitDo in D-input mode, Logitech, etc.). Buttons are HID button numbers (1-based);
-    /// the usual DirectInput order is assumed: 2 = bottom face button, 3 = right face button, 9 = select, 10 = start, 13 = home.
+    /// the usual DirectInput order is assumed: 2 = bottom face button, 3 = right face button, 5 and 6 = shoulder buttons, 9 = select, 10 = start, 13 = home.
     /// Hat is 0-7 clockwise from up, or null when released. Stick values are -1..1 (null if the device has none).
     /// </summary>
     public static PadState FromGeneric(IReadOnlyCollection<int> buttons, int? hat, double? x, double? y)
@@ -98,7 +101,8 @@ public static class HidPadParser
         return new PadState(
             Up: hu || y < -0.5, Down: hd || y > 0.5, Left: hl || x < -0.5, Right: hr || x > 0.5,
             A: buttons.Contains(2), B: buttons.Contains(3),
-            Start: buttons.Contains(10), View: buttons.Contains(9), Guide: buttons.Contains(13));
+            Start: buttons.Contains(10), View: buttons.Contains(9), Guide: buttons.Contains(13),
+            L1: buttons.Contains(5), R1: buttons.Contains(6));
     }
 
     /// <summary>Hat switch: 0 = up, clockwise to 7 = up-left; anything else = released.</summary>

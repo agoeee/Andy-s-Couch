@@ -1,7 +1,7 @@
 namespace AndysCouch.Core;
 
 /// <summary>What the couch does, independent of controller or keyboard.</summary>
-public enum PadAction { Up, Down, Left, Right, Select, Back, Menu, Home }
+public enum PadAction { Up, Down, Left, Right, Select, Back, Menu, Home, PreviousLetter, NextLetter }
 
 /// <summary>
 /// Raw controller state (all connected controllers combined), in Xbox terms: A = confirm, B = back,
@@ -9,15 +9,16 @@ public enum PadAction { Up, Down, Left, Right, Select, Back, Menu, Home }
 /// </summary>
 public readonly record struct PadState(
     bool Up, bool Down, bool Left, bool Right,
-    bool A, bool B, bool Start, bool View, bool Guide = false)
+    bool A, bool B, bool Start, bool View, bool Guide = false, bool L1 = false, bool R1 = false)
 {
     public PadState Or(PadState o) => new(
         Up || o.Up, Down || o.Down, Left || o.Left, Right || o.Right,
-        A || o.A, B || o.B, Start || o.Start, View || o.View, Guide || o.Guide);
+        A || o.A, B || o.B, Start || o.Start, View || o.View, Guide || o.Guide,
+        L1 || o.L1, R1 || o.R1);
 }
 
 /// <summary>
-/// Turns raw controller states into actions: held directions repeat, A and B fire once,
+/// Turns raw controller states into actions: held directions and shoulder buttons repeat, A and B fire once,
 /// Start alone opens the menu, and holding View + Start fires Home.
 /// </summary>
 public sealed class InputRepeater
@@ -26,7 +27,7 @@ public sealed class InputRepeater
     public TimeSpan RepeatInterval { get; init; } = TimeSpan.FromMilliseconds(110);
     public TimeSpan ComboHold { get; init; } = TimeSpan.FromMilliseconds(1000);
 
-    readonly TimeSpan?[] _nextRepeat = new TimeSpan?[4];
+    readonly TimeSpan?[] _nextRepeat = new TimeSpan?[6];
     PadState _prev;
     bool _startAlone;
     TimeSpan? _comboSince;
@@ -46,6 +47,9 @@ public sealed class InputRepeater
         Direction(1, s.Down && !comboHeld, PadAction.Down);
         Direction(2, s.Left && !comboHeld, PadAction.Left);
         Direction(3, s.Right && !comboHeld, PadAction.Right);
+
+        Direction(4, s.L1, PadAction.PreviousLetter);
+        Direction(5, s.R1, PadAction.NextLetter);
 
         // The PlayStation / Switch Home button goes straight back to the couch.
         if (s.Guide && !_prev.Guide) actions.Add(PadAction.Home);

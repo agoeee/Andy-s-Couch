@@ -69,10 +69,17 @@ public static partial class Launcher
         return app.Id.Contains('\\') ? null : new WindowTarget(app.Id, null);
     }
 
-    /// <summary>Starts an emulator with a game.</summary>
-    public static LaunchSession LaunchGame(EmulatorConfig emulator, RomEntry rom)
+    /// <summary>RetroArch in one of the places its installer puts it, or null.</summary>
+    public static string? FindRetroArch() => new[]
     {
-        var p = Process.Start(new ProcessStartInfo(emulator.ExePath, LaunchArgs.Build(emulator.Arguments, rom.Path))
+        Path.Combine(Path.GetPathRoot(Environment.SystemDirectory) ?? "", "RetroArch-Win64"),
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "RetroArch"),
+    }.Select(folder => Path.Combine(folder, "retroarch.exe")).FirstOrDefault(File.Exists);
+
+    /// <summary>Starts an emulator with a game.</summary>
+    public static LaunchSession LaunchGame(EmulatorConfig emulator, RomEntry rom, string corePath = "")
+    {
+        var p = Process.Start(new ProcessStartInfo(emulator.ExePath, LaunchArgs.Build(emulator.Arguments, rom.Path, corePath))
         {
             UseShellExecute = false,
             WorkingDirectory = Path.GetDirectoryName(emulator.ExePath) ?? "",

@@ -63,7 +63,7 @@ public sealed class TileVm : Observable
     Brush? _fill;
     public Brush Fill
     {
-        get => _fill ??= DefaultFill();
+        get { AskForArt(); return _fill ??= DefaultFill(); }
         private set => Set(ref _fill, value);
     }
 
@@ -74,10 +74,34 @@ public sealed class TileVm : Observable
         set { Set(ref _icon, value); Raise(nameof(IconVisibility)); }
     }
 
+    /// <summary>
+    /// Called when box art is first needed, because the tile has come on screen. There can be thousands of games,
+    /// far too many to load every picture up front.
+    /// </summary>
+    public Action<TileVm>? ArtNeeded { get; init; }
+    bool _askedForArt;
+
+    void AskForArt()
+    {
+        if (_askedForArt || ArtNeeded is null) return;
+        _askedForArt = true;
+        ArtNeeded(this);
+    }
+
+    /// <summary>Forgets the box art, to save memory or to look for it again. It's loaded again when it's needed.</summary>
+    public void ResetArt()
+    {
+        _askedForArt = false;
+        _art = null;
+        _fill = null;
+        Raise(nameof(Fill));
+        Raise(nameof(CenterLabelVisibility));
+    }
+
     ImageSource? _art;
     public ImageSource? Art
     {
-        get => _art;
+        get { AskForArt(); return _art; }
         set
         {
             Set(ref _art, value);

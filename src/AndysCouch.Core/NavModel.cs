@@ -57,6 +57,28 @@ public sealed class NavModel
         }
     }
 
+    /// <summary>The tile a row is at: the selected one, or the one last selected there.</summary>
+    public int ColumnIn(int row) => row >= 0 && row < _remembered.Length ? _remembered[row] : 0;
+
+    /// <summary>
+    /// In a list sorted by title: the first title of the next letter, or going back, of this letter and then the
+    /// one before it. Titles that don't start with a letter count as one group.
+    /// </summary>
+    public static int JumpLetter(IReadOnlyList<string> titles, int from, bool forward)
+    {
+        char Letter(int i) => titles[i].FirstOrDefault(char.IsLetterOrDigit) is var c && char.IsLetter(c) ? char.ToUpperInvariant(c) : '#';
+
+        int at = from;
+        if (forward)
+        {
+            while (at < titles.Count && Letter(at) == Letter(from)) at++;
+            return at < titles.Count ? at : from;
+        }
+        if (at > 0 && Letter(at - 1) != Letter(at)) at--;
+        while (at > 0 && Letter(at - 1) == Letter(at)) at--;
+        return at;
+    }
+
     public bool SetPosition(int row, int col)
     {
         if (row < 0 || row >= _lengths.Length || col < 0 || col >= _lengths[row]) return false;

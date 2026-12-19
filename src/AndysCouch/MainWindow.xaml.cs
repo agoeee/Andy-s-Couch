@@ -58,6 +58,11 @@ public partial class MainWindow : Window
     DateTime? _hiddenSince;
     IntPtr _overlayHwnd;
     readonly AppAudio _audio = new(System.IO.Path.Combine(ConfigStore.DefaultDataFolder, "muted.txt"));
+    readonly RetroCores _cores = new();
+    /// <summary>Games whose box art is in memory.</summary>
+    readonly HashSet<TileVm> _withArt = new();
+    readonly SemaphoreSlim _artLoads = new(4);
+    const int MaxArtInMemory = 300;
     Task _audioUpdate = Task.CompletedTask;
     IntPtr _audioFront;
     DateTime _audioAt;
@@ -128,6 +133,7 @@ public partial class MainWindow : Window
         _gamepad?.Dispose();
         _rawPads?.Dispose();
         _boxArt.Dispose();
+        _cores.Dispose();
         _updater.Dispose();
         Mouse.OverrideCursor = null;
     }
@@ -159,6 +165,12 @@ public partial class MainWindow : Window
     {
         int generation = ++_loadGeneration;
         LoadingText.Visibility = Visibility.Visible;
+
+        if (_config.FindEmulator("retroarch") is { ExePath: "" } retroArch && Launcher.FindRetroArch() is { } found)
+        {
+            retroArch.ExePath = found;
+            _store.Save(_config);
+        }
 
         var appsTask = _firstApps ?? SafeGetAppsAsync();
         _firstApps = null;
@@ -197,7 +209,7 @@ public partial class MainWindow : Window
         {
             if (!_romsBySystem.TryGetValue(system.Id, out var roms) || roms.Count == 0) continue;
             var emulatorName = _config.FindEmulator(system.Emulator)?.Name ?? system.Emulator;
-            double height = 250, width = Math.Round(height * system.ArtAspect);
+            double height = system.ArtAspect > 1.2 ? 210 : 250, width = Math.Round(height * system.ArtAspect); // wide boxes as wide as the app tiles
             var row = new RowVm { Title = system.Name };
             foreach (var rom in roms)
                 row.Tiles.Add(new TileVm
@@ -208,6 +220,7 @@ public partial class MainWindow : Window
                     Width = width, Height = height,
                     Accent = ParseColor(system.Color),
                     Rom = rom, System = system,
+                    ArtNeeded = t => _ = LoadBoxArtAsync(t, generation),
                 });
             rows.Add(row);
         }
@@ -220,8 +233,8 @@ public partial class MainWindow : Window
                 Kind = TileKind.Setup,
                 Title = HasRomFolder ? "No games found" : "Set up your games",
                 Subtitle = HasRomFolder
-                    ? "There are no GameCube, Wii or Dreamcast games in your ROMs folder. Select this to change it."
-                    : "Choose where Dolphin, Redream and your games are",
+                    ? "There are no games for your emulators in your ROMs folder. Select this to change it."
+                    : "Choose where your emulators and games are",
                 Width = 288, Height = 162,
                 Accent = Color.FromRgb(0x3A, 0x3F, 0x4F),
             });
@@ -264,6 +277,7 @@ public partial class MainWindow : Window
             }
 
         _rows = rows;
+        _withArt.Clear();
         _focused = null;
         RowsList.ItemsSource = rows;
         _nav.SetRows(rows.Select(r => r.Tiles.Count).ToList());
@@ -310,8 +324,7 @@ public partial class MainWindow : Window
 
     async Task LoadImagesAsync(List<RowVm> rows, int generation)
     {
-        var tiles = rows.SelectMany(r => r.Tiles).ToList(); // pinned apps first
-        var appTiles = tiles.Where(t => t.App is not null).ToList();
+        var appTiles = rows.SelectMany(r => r.Tiles).Where(t => t.App is not null).ToList(); // pinned apps first
         var cancel = new CancellationTokenSource(); // not disposed: callbacks may still use it after this returns
 
         // Each picture goes on its tile as soon as it's ready, instead of waiting for the slowest one.
@@ -324,16 +337,10 @@ public partial class MainWindow : Window
 
         try
         {
-            await Task.WhenAll(LoadBoxArtAsync(), LoadIconsAsync(), LoadStoreArtAsync());
+            await Task.WhenAll(LoadIconsAsync(), LoadStoreArtAsync());
         }
         catch (OperationCanceledException) { return; }
         catch (Exception ex) { App.Log(ex); }
-
-        Task LoadBoxArtAsync() => ForEachAsync(tiles.Where(t => t.Kind == TileKind.Game), t =>
-        {
-            var path = _boxArt.FindLocalArt(t.System!, t.Rom!);
-            if (path is not null && LoadImageFile(path, 500) is { } img) Show(t, x => x.Art = img);
-        });
 
         // App icons from Windows. Tiles in the All apps row are smaller, so they need far fewer pixels.
         Task LoadIconsAsync()
@@ -371,6 +378,32 @@ public partial class MainWindow : Window
                 try { load(t); }
                 catch (Exception ex) { App.Log(ex); }
             }));
+    }
+
+    /// <summary>Loads a game's box art once its tile comes on screen, and lets go of the art farthest off screen.</summary>
+    async Task LoadBoxArtAsync(TileVm tile, int generation)
+    {
+        int height = (int)Math.Min(500, 330 * VisualTreeHelper.GetDpi(this).DpiScaleY);
+        await _artLoads.WaitAsync();
+        BitmapSource? art;
+        try
+        {
+            if (generation != _loadGeneration) return;
+            art = await Task.Run(() => _boxArt.FindLocalArt(tile.System!, tile.Rom!) is { } path ? LoadImageFile(path, height) : null);
+        }
+        catch (Exception ex) { App.Log(ex); return; }
+        finally { _artLoads.Release(); }
+        if (art is null || generation != _loadGeneration) return;
+
+        tile.Art = art;
+        if (tile == _focused) UpdateHero(tile);
+        _withArt.Add(tile);
+        if (_withArt.Count <= MaxArtInMemory) return;
+        int Distance(TileVm t) => Math.Abs(t.Col - _nav.ColumnIn(t.Row));
+        var farthest = _withArt.MaxBy(Distance)!;
+        if (Distance(farthest) < 60) return; // it may still be on a very wide screen, and would come straight back
+        _withArt.Remove(farthest);
+        farthest.ResetArt();
     }
 
     static BitmapSource? LoadImageFile(string path, int decodeHeight)
@@ -417,6 +450,9 @@ public partial class MainWindow : Window
     {
         HeroTitle.Text = tile.Title;
         HeroSubtitle.Text = tile.Subtitle;
+        HeroHint.Text = "A  Open      Start  Settings      " + (CanJump && _rows[tile.Row].Tiles.Count > 30
+            ? "L1 / R1  Jump to another letter"
+            : "In an app: mouse to the top, press PS / Home, or hold View + Start for the menu");
         HeroArt.Source = tile.Art;
         HeroBackdrop.Source = tile.Art ?? tile.Banner ?? tile.Icon;
         var c = tile.Accent;
@@ -518,6 +554,8 @@ public partial class MainWindow : Window
             case PadAction.Down: Move(NavDirection.Down); break;
             case PadAction.Left: Move(NavDirection.Left); break;
             case PadAction.Right: Move(NavDirection.Right); break;
+            case PadAction.PreviousLetter: JumpLetter(forward: false); break;
+            case PadAction.NextLetter: JumpLetter(forward: true); break;
             case PadAction.Select: if (_focused is not null) _ = ActivateAsync(_focused); break;
             case PadAction.Menu: OpenSettings(); break;
         }
@@ -528,6 +566,16 @@ public partial class MainWindow : Window
         if (_nav.Move(dir)) ApplyFocus();
     }
 
+    /// <summary>Games and the All apps row are in alphabetical order. The other rows aren't.</summary>
+    bool CanJump => _focused?.Kind is TileKind.Game or TileKind.App;
+
+    void JumpLetter(bool forward)
+    {
+        if (!CanJump) return;
+        var titles = _rows[_nav.Row].Tiles.Select(t => t.Title).ToList();
+        if (_nav.SetPosition(_nav.Row, NavModel.JumpLetter(titles, _nav.Col, forward))) ApplyFocus();
+    }
+
     void Window_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         PadAction? action = e.Key switch
@@ -536,6 +584,8 @@ public partial class MainWindow : Window
             Key.Down => PadAction.Down,
             Key.Left => PadAction.Left,
             Key.Right => PadAction.Right,
+            Key.PageUp => PadAction.PreviousLetter,
+            Key.PageDown => PadAction.NextLetter,
             Key.Enter or Key.Space => PadAction.Select,
             Key.Escape or Key.Back or Key.BrowserBack => PadAction.Back,
             Key.Apps or Key.F10 or Key.S => PadAction.Menu,
@@ -632,7 +682,7 @@ public partial class MainWindow : Window
                         await LoadContentAsync();
                         return;
                     }
-                    await OpenGameAsync(emulator, tile.Rom);
+                    await OpenGameAsync(emulator, tile.System, tile.Rom);
                     return;
             }
         }
@@ -716,7 +766,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Brings up the game if it's already running; otherwise closes any other game and starts this one.</summary>
-    async Task OpenGameAsync(EmulatorConfig emulator, RomEntry rom)
+    async Task OpenGameAsync(EmulatorConfig emulator, GameSystem system, RomEntry rom)
     {
         if (_game is { } running && IsSessionAlive(running))
         {
@@ -726,13 +776,28 @@ public partial class MainWindow : Window
                 await PresentSessionAsync(running);
                 return;
             }
-            // One game at a time: close the other one first.
-            await CloseSessionAsync(running, showCouch: false);
         }
+
+        // RetroArch needs the right core for the console. Get it the first time, before closing anything.
+        var core = emulator.Arguments.Contains("{core}") ? RetroCores.PathFor(emulator.ExePath, system.Core) : "";
+        if (core.Length > 0 && !File.Exists(core))
+        {
+            ShowToast($"Getting what {emulator.Name} needs for {system.Name} games. This happens once…");
+            try { await _cores.DownloadAsync(system.Core, core); }
+            catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or TaskCanceledException)
+            {
+                App.Log(ex);
+                ShowToast($"Couldn't download the {system.Name} core for {emulator.Name}. Check the internet connection and try again.");
+                return;
+            }
+        }
+
+        // One game at a time: close the other one first.
+        if (_game is { } other && IsSessionAlive(other)) await CloseSessionAsync(other, showCouch: false);
         await CloseEmulatorAsync(emulator);
 
         ShowToast($"Starting {rom.DisplayTitle}…");
-        var session = Launcher.LaunchGame(emulator, rom);
+        var session = Launcher.LaunchGame(emulator, rom, core);
         _session = _game = session;
 
         var window = await AppWindows.WaitForAsync(session.Target!, LaunchTimeout);
@@ -1261,7 +1326,7 @@ public partial class MainWindow : Window
         if (generation != _loadGeneration) return "Looking for games…";
         var found = _config.Systems.Select(s => (s.Name, _romsBySystem.GetValueOrDefault(s.Id)?.Count ?? 0)).Where(x => x.Item2 > 0)
             .Select(x => $"{x.Item2} {x.Name}").ToList();
-        return found.Count == 0 ? "No games found for Dolphin or Redream." : $"Games found: {string.Join(", ", found)}.";
+        return found.Count == 0 ? "No games found in your ROMs folder." : $"Games found: {string.Join(", ", found)}.";
     }
 
     bool? ShowDialogSafely(Func<bool?> show)
@@ -1311,7 +1376,9 @@ public partial class MainWindow : Window
         {
             _busy = false;
         }
-        if (total > 0) await LoadImagesAsync(_rows, _loadGeneration);
+        if (total == 0) return;
+        foreach (var t in _rows.SelectMany(r => r.Tiles).Where(t => t.Kind == TileKind.Game && !_withArt.Contains(t))) t.ResetArt();
+        if (_focused is not null) UpdateHero(_focused);
     }
 
     // ---------------------------------------------------------------- toast

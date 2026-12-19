@@ -14,11 +14,13 @@ public static class RomScanner
             .Select(f => Path.TrimEndingDirectorySeparator(f) + Path.DirectorySeparatorChar).ToList();
         var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { DiscIdentifier.GameCube, DiscIdentifier.Wii, DiscIdentifier.Dreamcast };
 
+        // Only these need a look inside. Cartridge games have file types of their own.
+        var discs = config.Systems.Where(s => known.Contains(s.Id)).SelectMany(s => s.Extensions).Select(NormalizeExt).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var extensions = config.Systems.SelectMany(s => s.Extensions).Select(NormalizeExt).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var shared = Files(config.RomFolder)
             .Where(f => extensions.Contains(Path.GetExtension(f)))
             .Where(f => !ownFolders.Any(o => f.StartsWith(o, StringComparison.OrdinalIgnoreCase)))
-            .Select(f => (file: f, console: DiscIdentifier.Identify(f)))
+            .Select(f => (file: f, console: discs.Contains(Path.GetExtension(f)) ? DiscIdentifier.Identify(f) : null))
             .ToList();
 
         return config.Systems.ToDictionary(s => s.Id, s =>
@@ -42,7 +44,21 @@ public static class RomScanner
                 IgnoreInaccessible = true,
                 MaxRecursionDepth = 20, // only a stop for folders that link back to themselves
                 AttributesToSkip = FileAttributes.Hidden | FileAttributes.System,
-            });
+            }).Where(f => !IsMarkdown(f));
+
+    /// <summary>".md" is a Genesis game (Mega Drive) or a text file such as README.md. Text has no zero bytes; games do.</summary>
+    static bool IsMarkdown(string path)
+    {
+        if (!Path.GetExtension(path).Equals(".md", StringComparison.OrdinalIgnoreCase)) return false;
+        try
+        {
+            using var f = File.OpenRead(path);
+            var head = new byte[4096];
+            int n = f.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+            return head.AsSpan(0, n).IndexOf((byte)0) < 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return true; }
+    }
 
     static List<RomEntry> ToEntries(IEnumerable<string> files)
     {
@@ -63,7 +79,7 @@ public static class RomScanner
 
 public static class LaunchArgs
 {
-    /// <summary>Fills {rom} in an emulator's argument template.</summary>
-    public static string Build(string template, string romPath) =>
-        (string.IsNullOrWhiteSpace(template) ? "\"{rom}\"" : template).Replace("{rom}", romPath);
+    /// <summary>Fills {rom} and {core} in an emulator's argument template.</summary>
+    public static string Build(string template, string romPath, string corePath = "") =>
+        (string.IsNullOrWhiteSpace(template) ? "\"{rom}\"" : template).Replace("{core}", corePath).Replace("{rom}", romPath);
 }

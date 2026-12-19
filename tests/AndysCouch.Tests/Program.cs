@@ -127,6 +127,7 @@ SeqEq(new[] { "Netflix", "Disney+", "Amazon Prime Video for Windows", "Plex Medi
 
 // ---------- LaunchArgs ----------
 Eq("-b -e \"D:\\Games\\Melee.rvz\"", LaunchArgs.Build("-b -e \"{rom}\"", @"D:\Games\Melee.rvz"), "dolphin args");
+Eq("-f -L \"C:\\RA\\cores\\snes9x_libretro.dll\" \"D:\\Zelda.sfc\"", LaunchArgs.Build(AppConfig.CreateDefault().FindEmulator("retroarch")!.Arguments, @"D:\Zelda.sfc", RetroCores.PathFor(@"C:\RA\retroarch.exe", "snes9x")), "retroarch args");
 Eq("\"x.gdi\"", LaunchArgs.Build("", "x.gdi"), "empty template");
 
 // ---------- RomScanner + ConfigStore (real files) ----------
@@ -181,8 +182,39 @@ sharedCfg.RomFolder = Path.Combine(tmp, "roms");
 SeqEq(new[] { "Melee", "Pikmin", "Sunshine", "Zelda" }, Titles(sharedCfg, "gamecube"), "shared folder: gamecube");
 SeqEq(new[] { "Channel", "Deep", "Galaxy", "Kart", "Sports" }, Titles(sharedCfg, "wii"), "shared folder: wii");
 SeqEq(new[] { "Homebrew", "Jet", "Sonic" }, Titles(sharedCfg, "dreamcast"), "shared folder: dreamcast");
-sharedCfg.Systems.Add(new GameSystem { Id = "nes", Name = "NES", Extensions = { "nes", ".iso" } });
-SeqEq(new[] { "Mario", "Windows 11" }, Titles(sharedCfg, "nes"), "an added system gets only what the others can't use");
+SeqEq(new[] { "Mario" }, Titles(sharedCfg, "nes"), "shared folder: nes");
+sharedCfg.Systems.Add(new GameSystem { Id = "ps2", Name = "PS2", Extensions = { "ps2", ".iso" } });
+SeqEq(new[] { "Windows 11" }, Titles(sharedCfg, "ps2"), "an added system gets only what the others can't use");
+Rom(@"SNES\Metroid (U).smc");
+Rom(@"SNES\F-Zero (U).sfc");
+Rom(@"N64\Super Mario 64 (USA).z64");
+Rom(@"Sega\Ristar (USA, Europe).md", (0x100, Text("SEGA GENESIS")));
+File.WriteAllText(Path.Combine(tmp, "roms", "Sega", "README.md"), "# SEGA games\n\nNotes about them.\n");
+SeqEq(new[] { "F-Zero", "Metroid" }, Titles(sharedCfg, "snes"), "shared folder: snes");
+SeqEq(new[] { "Super Mario 64" }, Titles(sharedCfg, "n64"), "shared folder: n64");
+SeqEq(new[] { "Ristar" }, Titles(sharedCfg, "genesis"), "shared folder: genesis, without text files");
+Eq(true, sharedCfg.Systems.Where(x => x.Emulator == "retroarch").All(x => x.Core.Length > 0), "every retroarch system has a core");
+
+// RetroArch cores come in a zip with one file.
+MemoryStream Zip(string name, byte[] data)
+{
+    var ms = new MemoryStream();
+    using (var z = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+    using (var e = z.CreateEntry(name).Open()) e.Write(data);
+    ms.Position = 0;
+    return ms;
+}
+bool Unpacks(string name, byte[] data)
+{
+    try { RetroCores.Unpack(Zip(name, data), "snes9x_libretro.dll", Path.Combine(tmp, "core.dll")); return true; }
+    catch (InvalidDataException) { return false; }
+}
+Eq(true, Unpacks("snes9x_libretro.dll", Text("MZ core")), "core unpacked");
+Eq("MZ core", File.ReadAllText(Path.Combine(tmp, "core.dll")), "core contents");
+Eq(false, Unpacks("other.dll", Text("MZ core")), "core missing from the zip");
+Eq(false, Unpacks("snes9x_libretro.dll", Text("<html>")), "core that isn't a program");
+Eq(true, Throws(() => new RetroCores().DownloadAsync(@"..\evil", "x").GetAwaiter().GetResult()), "core name can't be a path");
+bool Throws(Action a) { try { a(); return false; } catch (ArgumentException) { return true; } }
 
 var store = new ConfigStore(Path.Combine(tmp, "cfg", "config.json"));
 var loaded = store.Load();
@@ -193,7 +225,7 @@ Eq(@"D:\ROMs\GameCube", store.Load().Systems[0].RomFolder, "round trip");
 File.WriteAllText(store.Path, "{ \"showAllApps\": false, \"systems\": [] }");
 var partial = store.Load();
 Eq(false, partial.ShowAllApps, "keeps user value");
-Eq(3, partial.Systems.Count, "fills missing systems");
+Eq(7, partial.Systems.Count, "fills missing systems");
 File.WriteAllText(store.Path, "{ \"pinnedApps\": [ { \"name\": \"Netflix\" }, { \"name\": \"Disney+\" }, { \"name\": \"Plex\" } ] }");
 var older = store.Load();
 SeqEq(new[] { "Netflix", "Disney+", "Prime Video", "Plex", "YouTube", "Fubo", "Apple Music" }, older.PinnedApps.Select(p => p.Name), "older config gains prime video");
@@ -217,7 +249,7 @@ AppConfig Migrate(string gc, string dcFolder)
 }
 var side = Migrate(@"C:\ROMS\N64", @"C:\ROMS\DreamCast\");
 Eq(@"C:\ROMS", side.RomFolder, "side by side folders share their parent");
-SeqEq(new[] { "", "", @"E:\PS2", "" }, side.Systems.Select(x => x.RomFolder), "only added systems keep their own folder");
+SeqEq(new[] { "", "", @"E:\PS2", "", "", "", "", "" }, side.Systems.Select(x => x.RomFolder), "only added systems keep their own folder");
 Eq(true, side.Systems[1].Extensions.Contains(".cue"), "older config gains .cue");
 Eq(true, side.FindEmulator("dolphin")!.Arguments.Contains("Borderless"), "dolphin starts borderless");
 Eq(true, side.FindEmulator("redream")!.Arguments.Contains("fullscreen"), "redream starts full screen");
@@ -331,6 +363,18 @@ Eq(new PadState() with { Up = true, Left = true }, HidPadParser.FromGeneric(Arra
 Eq(new PadState() with { Down = true }, HidPadParser.FromGeneric(Array.Empty<int>(), 8, 0.1, 0.9), "generic stick, released hat");
 Eq(true, HidPadParser.IsKnown(HidPadParser.SonyVendor, DS5), "sony known");
 Eq(false, HidPadParser.IsKnown(0x2DC8, 0x6001), "8bitdo generic");
+
+// Shoulder buttons jump by letter.
+var l1 = new PadState() with { L1 = true };
+var r1 = new PadState() with { R1 = true };
+Eq(l1, HidPadParser.Parse(HidPadParser.SonyVendor, DS4, Report(10, (0, 1), (1, 128), (2, 128), (3, 128), (4, 128), (5, 8), (6, 0x01))), "ds4 L1");
+Eq(r1, HidPadParser.Parse(HidPadParser.NintendoVendor, ProCon, SwitchFull(0x40, 0, 0)), "procon R");
+Eq(l1, HidPadParser.Parse(HidPadParser.NintendoVendor, ProCon, SwitchFull(0, 0, 0x40)), "procon L");
+Eq(r1, HidPadParser.FromGeneric(new[] { 6 }, null, 0, 0), "generic R1");
+SeqEq(new[] { PadAction.NextLetter }, new InputRepeater().Update(r1, T(0)), "R1 -> next letter");
+string[] az = ["'89 Golf", "1942", "Aladdin", "Alien", "Batman", "Contra", "Cybernator"];
+SeqEq(new[] { 2, 2, 4, 4, 5, 5, 6 }, Enumerable.Range(0, 7).Select(i => NavModel.JumpLetter(az, i, true)), "next letter");
+SeqEq(new[] { 0, 0, 0, 2, 2, 4, 5 }, Enumerable.Range(0, 7).Select(i => NavModel.JumpLetter(az, i, false)), "previous letter");
 
 // PS / Home button -> Home action; Or() combines controllers.
 var rep2 = new InputRepeater();

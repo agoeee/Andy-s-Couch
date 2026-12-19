@@ -54,6 +54,7 @@ public sealed class AppConfig
         {
             new EmulatorConfig { Id = "dolphin", Name = "Dolphin", Arguments = "-b -C Dolphin.Interface.ConfirmStop=False -C Dolphin.Display.Fullscreen=True -C Graphics.Settings.BorderlessFullscreen=True -e \"{rom}\"" },
             new EmulatorConfig { Id = "redream", Name = "Redream", Arguments = "--mode=\"borderless fullscreen\" \"{rom}\"" },
+            new EmulatorConfig { Id = "retroarch", Name = "RetroArch", Arguments = "-f -L \"{core}\" \"{rom}\"" },
         },
         Systems =
         {
@@ -74,6 +75,30 @@ public sealed class AppConfig
                 Id = "dreamcast", Name = "Dreamcast", Emulator = "redream",
                 Extensions = { ".gdi", ".cdi", ".chd", ".cue" },
                 LibretroRepo = "Sega_-_Dreamcast", ArtAspect = 1.0, Color = "#E2631C",
+            },
+            new GameSystem
+            {
+                Id = "nes", Name = "NES", Emulator = "retroarch", Core = "nestopia",
+                Extensions = { ".nes", ".unf", ".unif" },
+                LibretroRepo = "Nintendo_-_Nintendo_Entertainment_System", ArtAspect = 0.72, Color = "#C4302B",
+            },
+            new GameSystem
+            {
+                Id = "snes", Name = "SNES", Emulator = "retroarch", Core = "snes9x",
+                Extensions = { ".sfc", ".smc" },
+                LibretroRepo = "Nintendo_-_Super_Nintendo_Entertainment_System", ArtAspect = 1.37, Color = "#7B68C8",
+            },
+            new GameSystem
+            {
+                Id = "genesis", Name = "Genesis", Emulator = "retroarch", Core = "genesis_plus_gx",
+                Extensions = { ".md", ".gen", ".smd" },
+                LibretroRepo = "Sega_-_Mega_Drive_-_Genesis", ArtAspect = 0.71, Color = "#3C5A8C",
+            },
+            new GameSystem
+            {
+                Id = "n64", Name = "Nintendo 64", Emulator = "retroarch", Core = "mupen64plus_next",
+                Extensions = { ".z64", ".n64", ".v64" },
+                LibretroRepo = "Nintendo_-_Nintendo_64", ArtAspect = 1.37, Color = "#2E8B57",
             },
         },
     };
@@ -101,7 +126,7 @@ public sealed class AppConfig
             if (!Systems.Any(x => string.Equals(x.Id, s.Id, StringComparison.OrdinalIgnoreCase)))
                 Systems.Add(s);
         foreach (var p in PinnedApps) { p.Match ??= new(); p.Exclude ??= new(); if (p.Match.Count == 0) p.Match.Add(p.Name); }
-        foreach (var s in Systems) { s.Extensions ??= new(); s.RomFolder ??= ""; }
+        foreach (var s in Systems) { s.Extensions ??= new(); s.RomFolder ??= ""; s.Core ??= ""; }
         RomFolder ??= "";
         if (GamesVersion < 1) ShareOneRomFolder(d);
         GamesVersion = CurrentGamesVersion;
@@ -165,7 +190,7 @@ public sealed class EmulatorConfig
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public string ExePath { get; set; } = "";
-    /// <summary>Command-line arguments. {rom} is replaced with the full game path.</summary>
+    /// <summary>Command-line arguments. {rom} is replaced with the full game path, {core} with the RetroArch core.</summary>
     public string Arguments { get; set; } = "\"{rom}\"";
 }
 
@@ -174,6 +199,8 @@ public sealed class GameSystem
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public string Emulator { get; set; } = "";
+    /// <summary>For RetroArch: the core that runs this system, such as "snes9x".</summary>
+    public string Core { get; set; } = "";
     /// <summary>Optional folder just for this system, on top of the shared one.</summary>
     public string RomFolder { get; set; } = "";
     public List<string> Extensions { get; set; } = new();

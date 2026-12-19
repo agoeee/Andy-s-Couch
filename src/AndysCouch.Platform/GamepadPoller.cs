@@ -12,7 +12,7 @@ namespace AndysCouch.Platform;
 public sealed class GamepadPoller : IDisposable
 {
     const ushort DPAD_UP = 0x0001, DPAD_DOWN = 0x0002, DPAD_LEFT = 0x0004, DPAD_RIGHT = 0x0008;
-    const ushort START = 0x0010, BACK = 0x0020, A = 0x1000, B = 0x2000;
+    const ushort START = 0x0010, BACK = 0x0020, LB = 0x0100, RB = 0x0200, A = 0x1000, B = 0x2000;
     const short StickThreshold = 16000;
 
     readonly InputRepeater _repeater = new();
@@ -75,7 +75,7 @@ public sealed class GamepadPoller : IDisposable
     PadState ReadAll(TimeSpan now)
     {
         _xinputConnected = false;
-        bool up = false, down = false, left = false, right = false, a = false, b = false, start = false, view = false;
+        bool up = false, down = false, left = false, right = false, a = false, b = false, start = false, view = false, l1 = false, r1 = false;
         for (uint i = 0; i < 4; i++)
         {
             // Asking about an unplugged controller is slow, so empty slots are only checked every 2 seconds.
@@ -96,8 +96,10 @@ public sealed class GamepadPoller : IDisposable
             b |= (btn & B) != 0;
             start |= (btn & START) != 0;
             view |= (btn & BACK) != 0;
+            l1 |= (btn & LB) != 0;
+            r1 |= (btn & RB) != 0;
         }
-        return new PadState(up, down, left, right, a, b, start, view);
+        return new PadState(up, down, left, right, a, b, start, view, L1: l1, R1: r1);
     }
 
     public void Dispose()
