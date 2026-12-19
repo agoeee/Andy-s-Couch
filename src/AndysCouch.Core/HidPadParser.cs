@@ -34,8 +34,8 @@ public static class HidPadParser
         (int lx, int btn) layout;
         switch (r[0])
         {
-            case 0x01 when dualSense && r.Length >= 64: layout = (1, 8); break; // DualSense over USB
-            case 0x01: layout = (1, 5); break;                                   // DS4 USB, or the short Bluetooth report of either
+            case 0x01 when dualSense && r.Length == 64: layout = (1, 8); break; // DualSense over USB
+            case 0x01: layout = (1, 5); break;                                   // DS4 USB, or the short Bluetooth report of either (which Windows pads to 78 bytes)
             case 0x11 when !dualSense: layout = (3, 7); break;                   // DS4 Bluetooth, full report
             case 0x31 when dualSense: layout = (2, 9); break;                    // DualSense Bluetooth, full report
             default: return null;

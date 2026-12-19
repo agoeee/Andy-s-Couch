@@ -28,7 +28,7 @@ public sealed class ConfigStore
         {
             try
             {
-                cfg = JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(Path), Options);
+                cfg = JsonSerializer.Deserialize<AppConfig>(ReadPatiently(Path), Options);
             }
             catch (JsonException)
             {
@@ -40,6 +40,16 @@ public sealed class ConfigStore
         cfg.FillMissingFromDefaults();
         Save(cfg);
         return cfg;
+    }
+
+    /// <summary>A backup or virus scan can hold the file for a moment, so it's worth a few tries.</summary>
+    static string ReadPatiently(string path)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { return File.ReadAllText(path); }
+            catch (IOException) when (attempt < 10) { Thread.Sleep(100); }
+        }
     }
 
     public void Save(AppConfig cfg)

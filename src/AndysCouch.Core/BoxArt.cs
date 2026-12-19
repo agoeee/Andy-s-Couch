@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 
 namespace AndysCouch.Core;
@@ -116,7 +117,40 @@ public sealed class BoxArtService : IDisposable
                 if (File.Exists(p)) return p;
             }
         var cached = Path.Combine(ArtFolder(system), SafeFileName(rom.SourceName) + ".png");
-        return File.Exists(cached) ? cached : null;
+        return IsPicture(cached) ? cached : null;
+    }
+
+    /// <summary>Whether a downloaded file is there and really is a picture. Older versions could save something else.</summary>
+    static bool IsPicture(string path)
+    {
+        try
+        {
+            using var f = File.OpenRead(path);
+            var head = new byte[4];
+            return f.ReadAtLeast(head, head.Length, throwOnEndOfStream: false) == head.Length && IsPicture(head);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>PNG, or JPEG, which some of the collection's ".png" files are.</summary>
+    static bool IsPicture(ReadOnlySpan<byte> data) => data.StartsWith((ReadOnlySpan<byte>)[0x89, (byte)'P', (byte)'N', (byte)'G']) || data.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xD8, 0xFF]);
+
+    /// <summary>
+    /// Downloads one cover, or null if it isn't a picture. Covers shared by several versions of a game are links in
+    /// the repo, and GitHub gives the name of the other file instead of its contents.
+    /// </summary>
+    async Task<byte[]?> GetCoverAsync(string repo, string name, CancellationToken ct)
+    {
+        for (int hop = 0; hop < 4; hop++)
+        {
+            var bytes = await _http.GetByteArrayAsync($"https://raw.githubusercontent.com/libretro-thumbnails/{repo}/master/Named_Boxarts/{Uri.EscapeDataString(name)}.png", ct).ConfigureAwait(false);
+            if (IsPicture(bytes)) return bytes;
+            if (bytes.Length > 1024) return null;
+            var link = Encoding.UTF8.GetString(bytes).Trim();
+            if (!link.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) return null;
+            name = link[(link.LastIndexOf('/') + 1)..^4];
+        }
+        return null;
     }
 
     /// <summary>Downloads art for every game that has none. Reports (done, total). Returns how many were found.</summary>
@@ -134,13 +168,14 @@ public sealed class BoxArtService : IDisposable
             var match = names.FindBest(rom.SourceName);
             if (match is not null)
             {
-                var url = $"https://raw.githubusercontent.com/libretro-thumbnails/{system.LibretroRepo}/master/Named_Boxarts/{Uri.EscapeDataString(match)}.png";
                 try
                 {
-                    var bytes = await _http.GetByteArrayAsync(url, token).ConfigureAwait(false);
-                    var dest = Path.Combine(ArtFolder(system), SafeFileName(rom.SourceName) + ".png");
-                    await File.WriteAllBytesAsync(dest, bytes, token).ConfigureAwait(false);
-                    Interlocked.Increment(ref found);
+                    if (await GetCoverAsync(system.LibretroRepo, match, token).ConfigureAwait(false) is { } bytes)
+                    {
+                        var dest = Path.Combine(ArtFolder(system), SafeFileName(rom.SourceName) + ".png");
+                        await File.WriteAllBytesAsync(dest, bytes, token).ConfigureAwait(false);
+                        Interlocked.Increment(ref found);
+                    }
                 }
                 catch (HttpRequestException) { /* skip this one */ }
             }

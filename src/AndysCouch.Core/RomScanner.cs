@@ -22,8 +22,11 @@ public static class RomScanner
             .Select(f => Path.TrimEndingDirectorySeparator(f) + Path.DirectorySeparatorChar).ToList();
         var types = config.Systems.ToDictionary(s => s.Id, s => s.Extensions.Select(NormalizeExt).ToHashSet(StringComparer.OrdinalIgnoreCase));
         var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { DiscIdentifier.GameCube, DiscIdentifier.Wii, DiscIdentifier.Dreamcast };
+        // Added systems whose discs can be recognised as well.
+        var alsoKnown = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { DiscIdentifier.PlayStation2, DiscIdentifier.Xbox };
+        bool hasPs2 = config.Systems.Any(s => s.Id.Equals(DiscIdentifier.PlayStation2, StringComparison.OrdinalIgnoreCase));
         // Only these need a look inside. Cartridge games have file types of their own.
-        var discs = config.Systems.Where(s => known.Contains(s.Id)).SelectMany(s => types[s.Id]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var discs = config.Systems.Where(s => known.Contains(s.Id) || alsoKnown.Contains(s.Id)).SelectMany(s => types[s.Id]).ToHashSet(StringComparer.OrdinalIgnoreCase);
         // RetroArch opens zipped games by itself; Dolphin and Redream don't.
         var zippable = config.Systems.Where(s => s.Core.Length > 0).SelectMany(s => types[s.Id]).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var all = types.Values.SelectMany(t => t).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -58,6 +61,8 @@ public static class RomScanner
                 else if (type.Equals(".md", StringComparison.OrdinalIgnoreCase) && IsText(file)) return;
 
                 var console = !archive && discs.Contains(type) ? DiscIdentifier.Identify(file) : null;
+                // Without a system called "ps2", the games may be for one that was added under another name.
+                if (console == DiscIdentifier.PlayStation2 && !hasPs2 && owner is null) console = null;
                 foreach (var system in owner is null ? config.Systems : [owner])
                 {
                     if (!types[system.Id].Contains(type)) continue;
@@ -66,7 +71,14 @@ public static class RomScanner
                         // The user chose a system's own folder for that system, so only games clearly for another one are left out.
                         if (!(console ?? owner?.Id ?? "").Equals(system.Id, StringComparison.OrdinalIgnoreCase)) continue;
                     }
-                    else if (console is not null && owner is null) continue;
+                    else if (owner is null && console is not null && !console.Equals(system.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                    else if (console is null && alsoKnown.Contains(system.Id))
+                    {
+                        // A plain disc image would have been recognised. Other types, such as .chd, don't show what they're for.
+                        // A .bin has to be recognised even in the system's own folder: BIOS files and CD tracks end in it too.
+                        bool bin = type.Equals(".bin", StringComparison.OrdinalIgnoreCase);
+                        if (bin || (owner is null && type.ToLowerInvariant() is (".iso" or ".img" or ".mdf"))) continue;
+                    }
                     if (!archive && system.Id.Equals("genesis", StringComparison.OrdinalIgnoreCase) &&
                         type.Equals(".bin", StringComparison.OrdinalIgnoreCase) && !DiscIdentifier.IsGenesisCartridge(file)) continue;
                     found[system.Id].Add(file);

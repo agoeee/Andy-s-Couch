@@ -74,16 +74,24 @@ public static class AppWindows
     /// <summary>
     /// Waits for an app's window to appear after launching it. Zero if none appeared in time.
     /// Calls onMessageBox once if a message box stays in front for a second meanwhile.
+    /// Gives up early if the process is passed and has ended, after a moment in case it handed over to another one.
     /// </summary>
-    public static async Task<IntPtr> WaitForAsync(WindowTarget target, TimeSpan timeout, Action? onMessageBox = null, CancellationToken ct = default)
+    public static async Task<IntPtr> WaitForAsync(WindowTarget target, TimeSpan timeout, Action? onMessageBox = null, Process? process = null, CancellationToken ct = default)
     {
         var deadline = DateTime.UtcNow + timeout;
+        bool ended = false;
         int messageBoxTicks = 0;
         while (DateTime.UtcNow < deadline)
         {
             ct.ThrowIfCancellationRequested();
             var hwnd = Find(target);
             if (hwnd != IntPtr.Zero) return hwnd;
+            if (!ended && process is { HasExited: true })
+            {
+                ended = true;
+                var soon = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+                if (soon < deadline) deadline = soon;
+            }
             if (messageBoxTicks < 4)
             {
                 messageBoxTicks = IsMessageBoxInFront() ? messageBoxTicks + 1 : 0;

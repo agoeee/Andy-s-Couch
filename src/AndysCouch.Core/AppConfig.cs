@@ -140,6 +140,10 @@ public sealed class AppConfig
         PinnedApps ??= new();
         Emulators ??= new();
         Systems ??= new();
+        PinnedApps.RemoveAll(p => p is null);
+        Emulators.RemoveAll(e => e is null);
+        Systems.RemoveAll(s => s is null);
+        GiveSystemsTheirOwnIds();
         if (PinnedApps.Count == 0) PinnedApps.AddRange(d.PinnedApps);
         else
             foreach (var (version, name, after) in LaterPins)
@@ -202,6 +206,18 @@ public sealed class AppConfig
         }
         RomFolder = shared;
         foreach (var s in builtIn) s.RomFolder = "";
+    }
+
+    /// <summary>Games are kept by system ID, so a second system with the same one (easily made by copying a block by hand) gets a number.</summary>
+    void GiveSystemsTheirOwnIds()
+    {
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in Systems)
+        {
+            var id = string.IsNullOrWhiteSpace(s.Id) ? "system" : s.Id;
+            s.Id = id;
+            for (int n = 2; !used.Add(s.Id); n++) s.Id = $"{id}-{n}";
+        }
     }
 
     public EmulatorConfig? FindEmulator(string id) =>

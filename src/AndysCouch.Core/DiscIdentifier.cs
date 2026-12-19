@@ -6,15 +6,16 @@ namespace AndysCouch.Core;
 
 /// <summary>
 /// Looks inside a game file to see which console it's for. GameCube, Wii and Dreamcast games can then share
-/// one folder, although they use the same file types as each other and as other consoles.
+/// one folder, although they use the same file types as each other and as other consoles. PlayStation 2 and Xbox
+/// discs are recognised too, for when those systems are added, and to keep them away from other added systems.
 /// </summary>
 public static partial class DiscIdentifier
 {
-    public const string GameCube = "gamecube", Wii = "wii", Dreamcast = "dreamcast";
+    public const string GameCube = "gamecube", Wii = "wii", Dreamcast = "dreamcast", PlayStation2 = "ps2", Xbox = "xbox";
 
     const uint GameCubeMagic = 0xC2339F3D, WiiMagic = 0x5D1C9EA3;
 
-    /// <summary>The system ID of the console a file is for, or null if it isn't a game for any of the three. Throws if it's in use (<see cref="IsInUse"/>).</summary>
+    /// <summary>The system ID of the console a file is for, or null if it isn't a game for any of them. Throws if it's in use (<see cref="IsInUse"/>).</summary>
     public static string? Identify(string path)
     {
         try
@@ -24,7 +25,7 @@ public static partial class DiscIdentifier
                 ".gdi" or ".cdi" => Dreamcast, // only the Dreamcast has these
                 ".cue" => IsDreamcastCue(path) ? Dreamcast : null,
                 ".chd" => IsCdChd(path) ? Dreamcast : null,
-                _ => IdentifyNintendo(path),
+                _ => IdentifyNintendo(path) ?? (IsXbox(path) ? Xbox : IsPlayStation2(path) ? PlayStation2 : null),
             };
         }
         catch (Exception ex) when (!IsInUse(ex) && ex is (IOException or UnauthorizedAccessException or ArgumentException))
@@ -70,6 +71,44 @@ public static partial class DiscIdentifier
             default:
                 return FromDiscHeader(head);
         }
+    }
+
+    /// <summary>An Xbox disc names itself in sector 32 of its game partition, which is the whole file or comes after a short video.</summary>
+    static bool IsXbox(string path)
+    {
+        using var f = File.OpenRead(path);
+        foreach (long partition in new[] { 0, 0x18300000L })
+            if (Read(f, partition + 32 * 2048, 20).AsSpan().SequenceEqual("MICROSOFT*XBOX*MEDIA"u8)) return true;
+        return false;
+    }
+
+    /// <summary>A PlayStation 2 disc has a SYSTEM.CNF in its top folder with a BOOT2 line. (The first PlayStation's says BOOT.)</summary>
+    static bool IsPlayStation2(string path)
+    {
+        using var f = File.OpenRead(path);
+        // DVDs and plain images have sectors of 2048 bytes. Copies of CDs have 2352, with the data 24 or 16 bytes in.
+        foreach (var (sector, skip) in new[] { (2048, 0), (2352, 24), (2352, 16) })
+        {
+            byte[] Sector(uint number) => Read(f, (long)number * sector + skip, 2048);
+
+            var volume = Sector(16);
+            if (volume.Length < 2048 || !volume.AsSpan(1).StartsWith("CD001"u8)) continue;
+            uint folder = BinaryPrimitives.ReadUInt32LittleEndian(volume.AsSpan(158)), size = BinaryPrimitives.ReadUInt32LittleEndian(volume.AsSpan(166));
+            for (uint i = 0; i < Math.Min((size + 2047L) / 2048, 32); i++) // the size is often less than a sector
+            {
+                var entries = Sector(folder + i);
+                // Each entry starts with its length. Zero means the rest of the sector is empty.
+                for (int at = 0; at + 33 < entries.Length && entries[at] >= 34; at += entries[at])
+                {
+                    int length = entries[at + 32];
+                    if (at + 33 + length > entries.Length) break;
+                    if (!entries.AsSpan(at + 33, length).StartsWith("SYSTEM.CNF"u8)) continue;
+                    return Sector(BinaryPrimitives.ReadUInt32LittleEndian(entries.AsSpan(at + 2))).AsSpan().IndexOf("BOOT2"u8) >= 0;
+                }
+            }
+            return false;
+        }
+        return false;
     }
 
     static string? FromDiscHeader(byte[] h)

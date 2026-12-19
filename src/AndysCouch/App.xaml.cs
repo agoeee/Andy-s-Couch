@@ -38,9 +38,20 @@ public partial class App : Application
             args.Handled = true;
         };
 
-        var window = new MainWindow();
-        MainWindow = window;
-        window.Show();
+        try
+        {
+            var window = new MainWindow();
+            MainWindow = window;
+            window.Show();
+        }
+        catch (Exception ex)
+        {
+            // Without a window the couch would keep running unseen, and stop the next one from starting.
+            Log(ex);
+            MessageBox.Show($"Andy's Couch couldn't start: {ex.Message}\n\nIts settings are in {ConfigStore.DefaultDataFolder}.",
+                "Andy's Couch", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(1);
+        }
     }
 
     protected override void OnExit(ExitEventArgs e)
