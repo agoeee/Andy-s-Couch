@@ -136,11 +136,53 @@ File.WriteAllText(Path.Combine(tmp, "dc", "Shenmue (USA) (Disc 1)", "disc.gdi"),
 File.WriteAllText(Path.Combine(tmp, "dc", "Shenmue (USA) (Disc 1)", "track01.bin"), "");
 File.WriteAllText(Path.Combine(tmp, "dc", "Crazy Taxi (USA).CHD"), "");
 File.WriteAllText(Path.Combine(tmp, "dc", "notes.txt"), "");
-var dc = cfg.Systems.Single(s => s.Id == "dreamcast");
-dc.RomFolder = Path.Combine(tmp, "dc");
-var roms = RomScanner.Scan(dc);
-SeqEq(new[] { "Crazy Taxi", "Shenmue" }, roms.Select(r => r.DisplayTitle), "scan dreamcast");
-Eq(0, RomScanner.Scan(new GameSystem { RomFolder = Path.Combine(tmp, "missing") }).Count, "missing folder");
+void Rom(string name, params (int at, byte[] data)[] parts)
+{
+    var file = Path.Combine(tmp, "roms", name);
+    Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+    using var f = File.Create(file);
+    f.SetLength(0x9000);
+    foreach (var (at, data) in parts) { f.Position = at; f.Write(data); }
+}
+string[] Titles(AppConfig c, string id) => RomScanner.ScanAll(c)[id].Select(r => r.DisplayTitle).ToArray();
+byte[] gcDisc = [0xC2, 0x33, 0x9F, 0x3D], wiiDisc = [0x5D, 0x1C, 0x9E, 0xA3];
+byte[] Text(string t) => System.Text.Encoding.Latin1.GetBytes(t);
+
+// A system's own folder: everything in it counts, even files that can't be recognised.
+var ownCfg = AppConfig.CreateDefault();
+ownCfg.Systems.Single(x => x.Id == "dreamcast").RomFolder = Path.Combine(tmp, "dc");
+SeqEq(new[] { "Crazy Taxi", "Shenmue" }, Titles(ownCfg, "dreamcast"), "scan dreamcast");
+ownCfg.RomFolder = Path.Combine(tmp, "missing");
+SeqEq(new[] { "Crazy Taxi", "Shenmue" }, Titles(ownCfg, "dreamcast"), "missing shared folder");
+
+// One shared folder: every file goes to the right system, whatever folder it's in.
+Rom("Melee (USA).iso", (0x1C, gcDisc));
+Rom(@"a\b\c\d\e\f\g\h\Deep (USA).iso", (0x18, wiiDisc));
+Rom(@"N64\Sunshine.rvz", (0, Text("RVZ\x01")), (0x48, [0, 0, 0, 1]));
+Rom("Galaxy.rvz", (0, Text("RVZ\x01")), (0x48, [0, 0, 0, 2]));
+Rom("Kart.wbfs", (0, Text("WBFS")), (8, [9]), (0x218, wiiDisc));
+Rom("Pikmin.ciso", (0, Text("CISO")), (0x801C, gcDisc));
+Rom("Zelda.gcz", (0, [0x01, 0xC0, 0x0B, 0xB1, 0, 0, 0, 0]));
+Rom("Sports.gcz", (0, [0x01, 0xC0, 0x0B, 0xB1, 1, 0, 0, 0]));
+Rom("Channel.wad", (0, [0, 0, 0, 0x20, (byte)'I', (byte)'s']));
+Rom("Doom.wad", (0, Text("IWAD")));
+Rom("Windows 11.iso");
+Rom("Jet.chd", (0, Text("MComprHD")), (12, [0, 0, 0, 5]), (0x36, [0x01, 0x00]), (0x100, Text("CHGD")));
+Rom("Movie.chd", (0, Text("MComprHD")), (12, [0, 0, 0, 5]), (0x36, [0x01, 0x00]), (0x100, Text("DVD ")));
+Rom(@"dc\Sonic (USA)\Sonic (USA).cue");
+File.WriteAllText(Path.Combine(tmp, "roms", "dc", "Sonic (USA)", "Sonic (USA).cue"), "REM SINGLE-DENSITY AREA\nFILE \"t1.bin\" BINARY\nREM HIGH-DENSITY AREA\nFILE \"t3.bin\" BINARY\n");
+Rom("homebrew track.bin", (0x10, Text("SEGA SEGAKATANA ")));
+File.WriteAllText(Path.Combine(tmp, "roms", "Homebrew.cue"), "FILE \"homebrew track.bin\" BINARY\n  TRACK 01 MODE1/2352\n");
+Rom("crash.bin", (0x9000 - 8, Text("PLAYSTAT")));
+File.WriteAllText(Path.Combine(tmp, "roms", "Crash.cue"), "FILE \"crash.bin\" BINARY\n  TRACK 01 MODE2/2352\n");
+Rom("Mario (U).nes");
+var sharedCfg = AppConfig.CreateDefault();
+sharedCfg.RomFolder = Path.Combine(tmp, "roms");
+SeqEq(new[] { "Melee", "Pikmin", "Sunshine", "Zelda" }, Titles(sharedCfg, "gamecube"), "shared folder: gamecube");
+SeqEq(new[] { "Channel", "Deep", "Galaxy", "Kart", "Sports" }, Titles(sharedCfg, "wii"), "shared folder: wii");
+SeqEq(new[] { "Homebrew", "Jet", "Sonic" }, Titles(sharedCfg, "dreamcast"), "shared folder: dreamcast");
+sharedCfg.Systems.Add(new GameSystem { Id = "nes", Name = "NES", Extensions = { "nes", ".iso" } });
+SeqEq(new[] { "Mario", "Windows 11" }, Titles(sharedCfg, "nes"), "an added system gets only what the others can't use");
 
 var store = new ConfigStore(Path.Combine(tmp, "cfg", "config.json"));
 var loaded = store.Load();
@@ -160,6 +202,31 @@ store.Save(older);
 SeqEq(new[] { "Netflix", "Disney+", "Plex", "YouTube", "Fubo", "Apple Music" }, store.Load().PinnedApps.Select(p => p.Name), "removed pin stays removed");
 File.WriteAllText(store.Path, "{ \"pinnedAppsVersion\": 1, \"pinnedApps\": [ { \"name\": \"Plex\" }, { \"name\": \"Netflix\" } ] }");
 SeqEq(new[] { "Plex", "YouTube", "Fubo", "Apple Music", "Netflix" }, store.Load().PinnedApps.Select(p => p.Name), "version 1 config gains only the newer pins");
+
+// Folders per system turn into one shared folder.
+AppConfig Migrate(string gc, string dcFolder)
+{
+    var esc = (string x) => x.Replace(@"\", @"\\");
+    File.WriteAllText(store.Path, $$"""
+        { "emulators": [ { "id": "dolphin", "name": "Dolphin", "arguments": "-b -C Dolphin.Interface.ConfirmStop=False -C Dolphin.Display.Fullscreen=True -e \"{rom}\"" }, { "id": "redream", "name": "Redream", "arguments": "\"{rom}\"" } ],
+          "systems": [ { "id": "gamecube", "romFolder": "{{esc(gc)}}", "extensions": [".iso"] },
+                       { "id": "dreamcast", "romFolder": "{{esc(dcFolder)}}", "extensions": [".gdi"] },
+                       { "id": "ps2", "romFolder": "E:\\PS2", "extensions": [".iso"] } ] }
+        """);
+    return store.Load();
+}
+var side = Migrate(@"C:\ROMS\N64", @"C:\ROMS\DreamCast\");
+Eq(@"C:\ROMS", side.RomFolder, "side by side folders share their parent");
+SeqEq(new[] { "", "", @"E:\PS2", "" }, side.Systems.Select(x => x.RomFolder), "only added systems keep their own folder");
+Eq(true, side.Systems[1].Extensions.Contains(".cue"), "older config gains .cue");
+Eq(true, side.FindEmulator("dolphin")!.Arguments.Contains("Borderless"), "dolphin starts borderless");
+Eq(true, side.FindEmulator("redream")!.Arguments.Contains("fullscreen"), "redream starts full screen");
+side.Systems[1].Extensions.Remove(".cue");
+store.Save(side);
+Eq(false, store.Load().Systems[1].Extensions.Contains(".cue"), "removed file type stays removed");
+Eq(@"D:\GC", Migrate(@"D:\GC", "").RomFolder, "a single folder becomes the shared one");
+var apart = Migrate(@"C:\GC", @"C:\DC");
+Eq(("", @"C:\GC"), (apart.RomFolder, apart.Systems[0].RomFolder), "a whole drive is never searched");
 File.WriteAllText(store.Path, "{ not json");
 Eq(7, store.Load().PinnedApps.Count, "broken file -> defaults");
 Eq(true, File.Exists(store.Path + ".bak"), "broken file backed up");

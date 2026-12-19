@@ -35,6 +35,8 @@ public partial class MainWindow : Window
     LaunchSession? _session;
     readonly Updater _updater = new();
     ReleaseInfo? _pendingUpdate;
+    /// <summary>The last game started, which may still be open behind other apps.</summary>
+    LaunchSession? _game;
     OverlayWindow? _overlay;
     readonly DispatcherTimer _watch = new() { Interval = TimeSpan.FromMilliseconds(150) };
     readonly DispatcherTimer _openApps = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -160,7 +162,7 @@ public partial class MainWindow : Window
 
         var appsTask = _firstApps ?? SafeGetAppsAsync();
         _firstApps = null;
-        var gamesTask = Task.Run(() => _config.Systems.ToDictionary(s => s.Id, RomScanner.Scan));
+        var gamesTask = Task.Run(() => RomScanner.ScanAll(_config));
         await Task.WhenAll(appsTask, gamesTask);
         if (generation != _loadGeneration) return;
 
@@ -210,20 +212,30 @@ public partial class MainWindow : Window
             rows.Add(row);
         }
 
-        // First run: no game folders chosen yet.
-        if (_config.Systems.All(s => string.IsNullOrWhiteSpace(s.RomFolder)))
-        {
-            var setup = new RowVm { Title = "Games" };
-            setup.Tiles.Add(new TileVm
+        // The emulators themselves, for their own settings and controller setup. While there are no games, also why.
+        var emulators = new RowVm { Title = "Emulators" };
+        if (_romsBySystem.Values.All(g => g.Count == 0))
+            emulators.Tiles.Add(new TileVm
             {
                 Kind = TileKind.Setup,
-                Title = "Set up your games",
-                Subtitle = "Choose where Dolphin, Redream and your games are",
+                Title = HasRomFolder ? "No games found" : "Set up your games",
+                Subtitle = HasRomFolder
+                    ? "There are no GameCube, Wii or Dreamcast games in your ROMs folder. Select this to change it."
+                    : "Choose where Dolphin, Redream and your games are",
                 Width = 288, Height = 162,
                 Accent = Color.FromRgb(0x3A, 0x3F, 0x4F),
             });
-            rows.Add(setup);
-        }
+        foreach (var emu in _config.Emulators.Where(e => File.Exists(e.ExePath)))
+            emulators.Tiles.Add(new TileVm
+            {
+                Kind = TileKind.Emulator,
+                Title = emu.Name,
+                Subtitle = "Open it to change its settings and controllers",
+                Width = 220, Height = 124,
+                Accent = Color.FromRgb(0x5A, 0x60, 0x70),
+                App = new AppEntry(emu.Name, emu.ExePath),
+            });
+        if (emulators.Tiles.Count > 0) rows.Add(emulators);
 
         // Everything else installed.
         if (_config.ShowAllApps)
@@ -261,6 +273,8 @@ public partial class MainWindow : Window
 
         await LoadImagesAsync(rows, generation);
     }
+
+    bool HasRomFolder => _config.RomFolder.Length > 0 || _config.Systems.Any(s => s.RomFolder.Length > 0);
 
     /// <summary>Puts the "Still open" note on the tiles of apps that have a window open. Does nothing while the couch is hidden.</summary>
     async Task UpdateOpenNotesAsync()
@@ -594,8 +608,13 @@ public partial class MainWindow : Window
                     Launcher.OpenStoreSearch(tile.Title);
                     return;
 
+                case TileKind.Emulator when AppWindows.Find(tile.Target!) is var open && open != IntPtr.Zero:
+                    await ReturnToEmulatorAsync(tile, open);
+                    return;
+
                 case TileKind.PinnedApp:
                 case TileKind.App:
+                case TileKind.Emulator:
                     await OpenAppAsync(tile.Title, tile.App!);
                     return;
 
@@ -699,20 +718,22 @@ public partial class MainWindow : Window
     /// <summary>Brings up the game if it's already running; otherwise closes any other game and starts this one.</summary>
     async Task OpenGameAsync(EmulatorConfig emulator, RomEntry rom)
     {
-        if (_session is { IsGame: true } running)
+        if (_game is { } running && IsSessionAlive(running))
         {
-            if (string.Equals(running.RomPath, rom.Path, StringComparison.OrdinalIgnoreCase) && IsSessionAlive(running))
+            if (string.Equals(running.RomPath, rom.Path, StringComparison.OrdinalIgnoreCase))
             {
+                _session = running;
                 await PresentSessionAsync(running);
                 return;
             }
             // One game at a time: close the other one first.
             await CloseSessionAsync(running, showCouch: false);
         }
+        await CloseEmulatorAsync(emulator);
 
         ShowToast($"Starting {rom.DisplayTitle}…");
         var session = Launcher.LaunchGame(emulator, rom);
-        _session = session;
+        _session = _game = session;
 
         var window = await AppWindows.WaitForAsync(session.Target!, LaunchTimeout);
         if (!ReferenceEquals(_session, session)) return;
@@ -729,6 +750,35 @@ public partial class MainWindow : Window
         await PresentSessionAsync(session);
     }
 
+    /// <summary>
+    /// Goes back to an emulator that's open, with or without a game. Not with the couch pinned on top like for
+    /// other apps: Redream keeps its full screen window on top too, and the two together stall all of Windows.
+    /// </summary>
+    async Task ReturnToEmulatorAsync(TileVm tile, IntPtr window)
+    {
+        _session = _game is { } game && game.Window == window ? game : new LaunchSession
+        {
+            Title = tile.Title, IsGame = true, Target = tile.Target, Window = window,
+            Process = AppWindows.TryGetProcess(AppWindows.GetAppProcessId(window)),
+        };
+        await PresentSessionAsync(_session);
+    }
+
+    /// <summary>Closes an emulator that's open without a game from here, or its window would be mistaken for the new game's.</summary>
+    async Task CloseEmulatorAsync(EmulatorConfig emulator)
+    {
+        var target = new WindowTarget(null, emulator.ExePath);
+        for (var open = AppWindows.Find(target); open != IntPtr.Zero; open = AppWindows.Find(target))
+        {
+            await CloseSessionAsync(new LaunchSession
+            {
+                Title = emulator.Name, IsGame = true, Target = target, Window = open,
+                Process = AppWindows.TryGetProcess(AppWindows.GetAppProcessId(open)),
+            }, showCouch: false);
+            if (AppWindows.Exists(open)) return; // it wouldn't go
+        }
+    }
+
     /// <summary>Puts the app's window in front, full screen, and gets the couch out of the way.</summary>
     async Task PresentSessionAsync(LaunchSession session, TimeSpan settle = default)
     {
@@ -736,14 +786,15 @@ public partial class MainWindow : Window
         _presenting = true;
         try
         {
+            // Not left to the regular check: Redream can hold up Windows for seconds while it comes back.
+            await UnmuteAsync(session.Target);
             await AppWindows.PresentAsync(session.Window,
                 maximize: !session.IsGame,
                 fullScreen: !session.IsGame && _config.FullScreenStoreApps);
             await Task.Delay(settle);
+            if (ReferenceEquals(_session, session)) await AppWindows.LeaveInFrontAsync(session.Window, _hwnd);
         }
         finally { _presenting = false; }
-        if (!ReferenceEquals(_session, session)) return;
-        WindowState = WindowState.Minimized;
     }
 
     /// <summary>Hidden menu: "Back to Andy's Couch". The app keeps running, minimized.</summary>
@@ -761,6 +812,7 @@ public partial class MainWindow : Window
         if (ReferenceEquals(_session, session)) _session = null;
 
         if (showCouch) ShowCouch(); // first, so the desktop doesn't flash by while the app closes
+        await UnmuteAsync(session.Target);
         if (AppWindows.Exists(session.Window)) AppWindows.RequestClose(session.Window);
         var deadline = DateTime.UtcNow + (session.IsGame ? TimeSpan.FromSeconds(4) : TimeSpan.FromSeconds(3));
         while (DateTime.UtcNow < deadline && IsSessionAlive(session))
@@ -899,7 +951,7 @@ public partial class MainWindow : Window
         bool on = _config.MuteHiddenApps;
         var target = current?.Target;
         // Pinned apps count even if the couch didn't open them, or did before it was restarted.
-        var pinned = _rows.SelectMany(row => row.Tiles).Where(t => t.Kind == TileKind.PinnedApp && t.Target is not null).Select(t => t.Target!).ToList();
+        var pinned = _rows.SelectMany(row => row.Tiles).Where(t => t.Kind is TileKind.PinnedApp or TileKind.Emulator && t.Target is not null).Select(t => t.Target!).ToList();
         _audioUpdate = Task.Run(() =>
         {
             try
@@ -912,6 +964,20 @@ public partial class MainWindow : Window
             }
             catch (Exception ex) { App.Log(ex); }
         });
+    }
+
+    /// <summary>Gives an app its sound back before it's closed or brought to the front.</summary>
+    async Task UnmuteAsync(WindowTarget? target)
+    {
+        if (target is null || !_config.MuteHiddenApps) return;
+        _audio.KeepAudible(target);
+        while (!_audioUpdate.IsCompleted) await _audioUpdate;
+        var front = AppWindows.Foreground();
+        await (_audioUpdate = Task.Run(() =>
+        {
+            try { _audio.Update(front); }
+            catch (Exception ex) { App.Log(ex); }
+        }));
     }
 
     // ---------------------------------------------------------------- settings
@@ -939,12 +1005,20 @@ public partial class MainWindow : Window
             _settings.Add(item);
         }
 
-        foreach (var system in _config.Systems)
+        _settings.Add(new SettingsItem
         {
-            var item = new SettingsItem { Label = $"{system.Name} games folder", Invoke = () => PickFolderAsync(system) };
-            item.Value = DescribePath(system.RomFolder, "Not set");
-            _settings.Add(item);
-        }
+            Label = "ROMs folder",
+            Value = DescribePath(_config.RomFolder, "Not set. One folder for every system, with any subfolders"),
+            Invoke = () => PickFolderAsync("Choose the folder your games are in", _config.RomFolder, f => _config.RomFolder = f),
+        });
+        // Systems that were given a folder of their own, by an older version or in the settings file.
+        foreach (var system in _config.Systems.Where(s => s.RomFolder.Length > 0))
+            _settings.Add(new SettingsItem
+            {
+                Label = $"{system.Name} games folder",
+                Value = system.RomFolder,
+                Invoke = () => PickFolderAsync($"Choose your {system.Name} games folder", system.RomFolder, f => system.RomFolder = f),
+            });
 
         SettingsItem? artItem = null;
         artItem = new SettingsItem { Label = "Download missing box art", Invoke = () => DownloadArtAsync(artItem!) };
@@ -954,7 +1028,7 @@ public partial class MainWindow : Window
         _settings.Add(new SettingsItem
         {
             Label = "Rescan games and apps",
-            Invoke = async () => { CloseSettings(); await LoadContentAsync(); ShowToast("Rescanned."); },
+            Invoke = async () => { CloseSettings(); ShowToast(await RescanAsync()); },
         });
 
         _settings.Add(Toggle("Show the All apps row", () => _config.ShowAllApps, v => _config.ShowAllApps = v, reload: true));
@@ -1163,20 +1237,31 @@ public partial class MainWindow : Window
         return Task.CompletedTask;
     }
 
-    async Task PickFolderAsync(GameSystem system)
+    async Task PickFolderAsync(string title, string current, Action<string> set)
     {
-        var dlg = new OpenFolderDialog { Title = $"Choose your {system.Name} games folder" };
-        if (Directory.Exists(system.RomFolder)) dlg.InitialDirectory = system.RomFolder;
+        var dlg = new OpenFolderDialog { Title = title };
+        if (Directory.Exists(current)) dlg.InitialDirectory = current;
 
         if (ShowDialogSafely(() => dlg.ShowDialog(this)) == true)
         {
-            system.RomFolder = dlg.FolderName;
+            set(dlg.FolderName);
             _store.Save(_config);
             RefreshSettingsValues();
-            await LoadContentAsync();
-            var count = _romsBySystem.TryGetValue(system.Id, out var roms) ? roms.Count : 0;
-            ShowToast(count == 1 ? $"Found 1 {system.Name} game." : $"Found {count} {system.Name} games.");
+            ShowToast("Looking for games…");
+            ShowToast(await RescanAsync());
         }
+    }
+
+    /// <summary>Reloads the home screen and says how many games there are for each system.</summary>
+    async Task<string> RescanAsync()
+    {
+        var loading = LoadContentAsync();
+        int generation = _loadGeneration;
+        while (!loading.IsCompleted && LoadingText.Visibility == Visibility.Visible) await Task.Delay(50); // box art can finish later
+        if (generation != _loadGeneration) return "Looking for games…";
+        var found = _config.Systems.Select(s => (s.Name, _romsBySystem.GetValueOrDefault(s.Id)?.Count ?? 0)).Where(x => x.Item2 > 0)
+            .Select(x => $"{x.Item2} {x.Name}").ToList();
+        return found.Count == 0 ? "No games found for Dolphin or Redream." : $"Games found: {string.Join(", ", found)}.";
     }
 
     bool? ShowDialogSafely(Func<bool?> show)

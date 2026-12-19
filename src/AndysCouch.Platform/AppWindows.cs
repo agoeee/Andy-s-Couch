@@ -120,11 +120,17 @@ public static class AppWindows
     public static async Task PresentAsync(IntPtr hwnd, bool maximize, bool fullScreen)
     {
         if (IsDialog(hwnd)) maximize = fullScreen = false; // stretching a message box only breaks its layout
-        if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+        if (IsIconic(hwnd))
+        {
+            // Full screen apps are restored from the couch's own thread. Any other way, the taskbar often doesn't
+            // notice that the app is full screen and stays on top of it.
+            if (fullScreen && IsResponding(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+            else await ShowAsync(hwnd, SW_RESTORE);
+        }
         WindowFocus.Bring(hwnd);
 
         if (fullScreen) await EnterFullScreenAsync(hwnd).ConfigureAwait(false);
-        else if (maximize && !IsFullScreen(hwnd)) ShowWindow(hwnd, SW_MAXIMIZE);
+        else if (maximize && !IsFullScreen(hwnd)) await ShowAsync(hwnd, SW_MAXIMIZE);
     }
 
     /// <summary>
@@ -199,7 +205,34 @@ public static class AppWindows
         foreach (var k in keys.Reverse()) keybd_event(k, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
     }
 
-    public static void Minimize(IntPtr hwnd) => ShowWindow(hwnd, SW_MINIMIZE);
+    public static void Minimize(IntPtr hwnd) => _ = ShowAsync(hwnd, SW_MINIMIZE);
+
+    static bool IsResponding(IntPtr hwnd) =>
+        SendMessageTimeout(hwnd, 0, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 500, out _) != IntPtr.Zero;
+
+    /// <summary>
+    /// Changes the state of another app's window and waits until the app has handled it, but not for long and not
+    /// on the caller's thread: an app that's stuck would freeze the couch too.
+    /// </summary>
+    static Task ShowAsync(IntPtr hwnd, int command) =>
+        Task.WhenAny(Task.Run(() => ShowWindow(hwnd, command)), Task.Delay(3000));
+
+    /// <summary>
+    /// Minimizes the couch and leaves the app it opened in front. A normal minimize makes Windows pick the next
+    /// window, which is the wrong one while the app is still busy starting (Redream does that).
+    /// </summary>
+    public static async Task LeaveInFrontAsync(IntPtr app, IntPtr couch)
+    {
+        ShowWindow(couch, SW_SHOWMINNOACTIVE);
+        for (int i = 0; i < 8; i++)
+        {
+            await Task.Delay(100);
+            if (!IsShown(app) || IsIconic(app) || IsMessageBoxInFront()) return;
+            GetWindowThreadProcessId(GetForegroundWindow(), out uint front);
+            GetWindowThreadProcessId(app, out uint pid);
+            if (front != pid && front != Environment.ProcessId) WindowFocus.Bring(app);
+        }
+    }
 
     /// <summary>Asks the window to close the way its own X button would.</summary>
     public static void RequestClose(IntPtr hwnd) => PostMessage(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
@@ -414,7 +447,7 @@ public static class AppWindows
 
     const uint WM_SYSCOMMAND = 0x0112;
     static readonly IntPtr IDC_FULLSCREEN = new(34030); // Chromium's own command number, the same in Edge and Chrome
-    const int SW_MAXIMIZE = 3, SW_MINIMIZE = 6, SW_RESTORE = 9;
+    const int SW_MAXIMIZE = 3, SW_MINIMIZE = 6, SW_SHOWMINNOACTIVE = 7, SW_RESTORE = 9;
     const uint GW_OWNER = 4;
     const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
     const long WS_CAPTION = 0x00C00000, WS_THICKFRAME = 0x00040000;
@@ -424,6 +457,7 @@ public static class AppWindows
     const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
     const uint WM_CLOSE = 0x0010;
     const uint MONITOR_DEFAULTTONEAREST = 2;
+    const uint SMTO_ABORTIFHUNG = 2;
     const uint SWP_FRAMECHANGED = 0x0020, SWP_NOOWNERZORDER = 0x0200;
     const byte VK_LWIN = 0x5B, VK_SHIFT = 0x10, VK_RETURN = 0x0D, VK_F11 = 0x7A;
     const uint KEYEVENTF_KEYUP = 0x0002;
@@ -459,6 +493,7 @@ public static class AppWindows
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string? cls, string? title);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int cmd);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")] static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr w, IntPtr l, uint flags, uint timeoutMs, out IntPtr result);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT r);

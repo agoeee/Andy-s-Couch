@@ -55,7 +55,9 @@ public static class AppsFolder
     static IconPixels? TryGetIcon(string appId, int size)
     {
         var iid = Native.IID_IShellItemImageFactory;
-        if (Native.SHCreateItemFromParsingName("shell:AppsFolder\\" + appId, IntPtr.Zero, ref iid, out var factory) != 0 || factory is null)
+        // Programs that aren't in the Start menu, like most emulators, have their icon in the .exe itself.
+        if ((Native.SHCreateItemFromParsingName("shell:AppsFolder\\" + appId, IntPtr.Zero, ref iid, out var factory) != 0 || factory is null) &&
+            (!Path.IsPathRooted(appId) || Native.SHCreateItemFromParsingName(appId, IntPtr.Zero, ref iid, out factory) != 0 || factory is null))
             return null;
         try
         {

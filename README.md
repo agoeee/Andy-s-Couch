@@ -34,7 +34,7 @@ To run the logic tests: `dotnet run --project tests\AndysCouch.Tests`
 
 1. Open **Settings**: press **Start** on the controller, press **S** on the keyboard, or click the gear.
 2. Choose **Dolphin program** and **Redream program** (point each one at its `.exe`).
-3. Choose the games folder for **GameCube**, **Wii** and **Dreamcast**. Subfolders are included.
+3. Choose your **ROMs folder**. One folder is enough for everything: the couch searches it and all its subfolders, looks inside each file to see whether it's a GameCube, Wii or Dreamcast game, and ignores the rest.
 4. Optional: **Download missing box art**. This pulls covers from the libretro thumbnail collection on GitHub, matched by file name. It works best with Redump-style names like `Super Smash Bros. Melee (USA) (En,Ja) (Rev 2).rvz`.
 5. Optional: turn on **Start Andy's Couch with Windows** and **Auto-hide the taskbar**.
 
@@ -53,7 +53,7 @@ Works with controllers over **Bluetooth or USB**: Xbox, PlayStation (DualShock 4
 
 ### Inside an app or game
 
-Opening a tile brings the app up borderless and full screen, covering the taskbar (turn this off with **Full screen for apps** in Settings). Games use their emulator's own full screen setting. If it's already running, its existing window comes to the front instead of a second copy. Andy's Couch minimizes itself.
+Opening a tile brings the app up borderless and full screen, covering the taskbar (turn this off with **Full screen for apps** in Settings). Games use their emulator's own full screen setting. If it's already running, its existing window comes to the front instead of a second copy. That goes for games too: you can leave one, watch something, and carry on where you were. Opening a *different* game closes the one that's running. Andy's Couch minimizes itself.
 
 Apps that are already running have a **Still open** note on their tile. They're muted while they're not in front, and get their sound back when you return (turn this off with **Mute apps that aren't in front** in Settings). Netflix, Disney+, Prime Video, YouTube and Fubo all run inside Edge, which Windows can only mute as a whole. So while one of them is open in the background and no Edge window is in front, your normal Edge windows are silent too. When another Edge window is in front, the hidden app's video is paused instead.
 
@@ -78,9 +78,11 @@ When you quit an app or game normally, Andy's Couch comes back to the front by i
 
 ## Emulator notes
 
-- **Dolphin** starts with `-b -C Dolphin.Interface.ConfirmStop=False -C Dolphin.Display.Fullscreen=True -e "<game>"`. It opens straight into the game in fullscreen and closes when the game stops.
-- **Redream** starts with `"<game>"`. Set **Video → Mode → Fullscreen** once inside Redream.
-- GameCube and Wii both use `.iso`, so keep them in **separate folders**.
+- **Dolphin** starts with `-b -C Dolphin.Interface.ConfirmStop=False -C Dolphin.Display.Fullscreen=True -C Graphics.Settings.BorderlessFullscreen=True -e "<game>"`. It opens straight into the game in borderless full screen and closes when the game stops. (Dolphin's normal full screen can lock up when a game is minimized, and hides the in-app menu.)
+- **Redream** starts with `--mode="borderless fullscreen" "<game>"`.
+- Both have a tile in the **Emulators** row that opens them without a game, to set up controllers and graphics.
+- File types: `.iso` `.gcm` `.rvz` `.wia` `.ciso` `.gcz` `.tgc` `.wbfs` `.wad` for Dolphin; `.gdi` `.cue` `.cdi` `.chd` for Redream. Games in a `.zip` or `.7z` need to be unpacked first.
+- A `.chd` doesn't show which console its CD is for, so every CD `.chd` in the ROMs folder counts as Dreamcast. An added system with its own `romFolder` keeps its files to itself.
 - Dreamcast `.gdi` games use the name of the folder they're in, since the file is usually called `disc.gdi`.
 - You can drop your own cover next to a game: `Mario Kart Wii.png` beside `Mario Kart Wii.rvz`.
 
@@ -96,6 +98,7 @@ Everything is saved in `%AppData%\AndysCouch\config.json`. It's safe to edit by 
 - reorder or change the pinned apps (`match` lists Start menu names to look for, `exclude` skips names like "Plex Media Server")
 - pin a website: give it a `url` (https), and it opens in its own full screen Edge window when no installed app matches
 - change an emulator's `arguments` (`{rom}` becomes the game path)
+- give a system a `romFolder` of its own, on top of the shared one
 - add another emulator and system, e.g. PCSX2 for PS2:
 
 ```json

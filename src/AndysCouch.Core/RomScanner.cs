@@ -4,33 +4,56 @@ public sealed record RomEntry(string Path, string SourceName, string DisplayTitl
 
 public static class RomScanner
 {
-    /// <summary>Finds every game for a system in its folder (and subfolders), sorted by title.</summary>
-    public static List<RomEntry> Scan(GameSystem system)
+    /// <summary>
+    /// Finds the games for every system, by system ID, sorted by title. Everything in the shared ROMs folder goes to
+    /// the system it's for, judged by what's in the file. A system can also have a folder of its own.
+    /// </summary>
+    public static Dictionary<string, List<RomEntry>> ScanAll(AppConfig config)
     {
-        var results = new List<RomEntry>();
-        if (string.IsNullOrWhiteSpace(system.RomFolder) || !Directory.Exists(system.RomFolder))
-            return results;
+        var ownFolders = config.Systems.Select(s => s.RomFolder).Where(f => !string.IsNullOrWhiteSpace(f))
+            .Select(f => Path.TrimEndingDirectorySeparator(f) + Path.DirectorySeparatorChar).ToList();
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { DiscIdentifier.GameCube, DiscIdentifier.Wii, DiscIdentifier.Dreamcast };
 
-        var exts = new HashSet<string>(system.Extensions.Select(NormalizeExt), StringComparer.OrdinalIgnoreCase);
-        var options = new EnumerationOptions
+        var extensions = config.Systems.SelectMany(s => s.Extensions).Select(NormalizeExt).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var shared = Files(config.RomFolder)
+            .Where(f => extensions.Contains(Path.GetExtension(f)))
+            .Where(f => !ownFolders.Any(o => f.StartsWith(o, StringComparison.OrdinalIgnoreCase)))
+            .Select(f => (file: f, console: DiscIdentifier.Identify(f)))
+            .ToList();
+
+        return config.Systems.ToDictionary(s => s.Id, s =>
         {
-            RecurseSubdirectories = true,
-            IgnoreInaccessible = true,
-            MaxRecursionDepth = 6,
-            AttributesToSkip = FileAttributes.Hidden | FileAttributes.System,
-        };
+            var exts = s.Extensions.Select(NormalizeExt).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            bool IsFor(string? console) => console is null ? !known.Contains(s.Id) : console.Equals(s.Id, StringComparison.OrdinalIgnoreCase);
 
-        // A Dreamcast folder may hold both a .gdi and a .chd of the same game; keep one per name.
+            // The user chose a system's own folder for that system, so only games clearly for another one are left out.
+            var own = Files(s.RomFolder).Where(f => exts.Contains(Path.GetExtension(f)))
+                .Where(f => !known.Contains(s.Id) || (DiscIdentifier.Identify(f) ?? s.Id).Equals(s.Id, StringComparison.OrdinalIgnoreCase));
+            return ToEntries(own.Concat(shared.Where(x => exts.Contains(Path.GetExtension(x.file)) && IsFor(x.console)).Select(x => x.file)));
+        });
+    }
+
+    static IEnumerable<string> Files(string? folder) =>
+        string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder)
+            ? []
+            : Directory.EnumerateFiles(folder, "*", new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                IgnoreInaccessible = true,
+                MaxRecursionDepth = 20, // only a stop for folders that link back to themselves
+                AttributesToSkip = FileAttributes.Hidden | FileAttributes.System,
+            });
+
+    static List<RomEntry> ToEntries(IEnumerable<string> files)
+    {
+        // A folder may hold both a .gdi and a .chd of the same game; keep one per name.
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var file in Directory.EnumerateFiles(system.RomFolder, "*", options)
-                     .Where(f => exts.Contains(Path.GetExtension(f)))
-                     .OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+        var results = new List<RomEntry>();
+        foreach (var file in files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
         {
             var source = TitleCleaner.SourceName(file);
-            if (!seen.Add(source)) continue;
-            results.Add(new RomEntry(file, source, TitleCleaner.Display(source)));
+            if (seen.Add(source)) results.Add(new RomEntry(file, source, TitleCleaner.Display(source)));
         }
-
         results.Sort((a, b) => string.Compare(a.DisplayTitle, b.DisplayTitle, StringComparison.CurrentCultureIgnoreCase));
         return results;
     }

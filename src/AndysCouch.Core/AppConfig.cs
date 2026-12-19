@@ -6,6 +6,10 @@ public sealed class AppConfig
     public List<PinnedApp> PinnedApps { get; set; } = new();
     /// <summary>Which default pins this config has been offered, so new ones are added once and stay gone if removed.</summary>
     public int PinnedAppsVersion { get; set; }
+    /// <summary>One folder with the games for every system, in any subfolders.</summary>
+    public string RomFolder { get; set; } = "";
+    /// <summary>Which changes to the default game settings this config already has.</summary>
+    public int GamesVersion { get; set; }
     public List<EmulatorConfig> Emulators { get; set; } = new();
     public List<GameSystem> Systems { get; set; } = new();
     public bool ShowAllApps { get; set; } = true;
@@ -21,6 +25,7 @@ public sealed class AppConfig
     public bool MuteHiddenApps { get; set; } = true;
 
     const int CurrentPinnedAppsVersion = 3;
+    const int CurrentGamesVersion = 1;
 
     /// <summary>Pins that joined the defaults after the first release: since which version, and which pin they go after.</summary>
     static readonly (int version, string name, string after)[] LaterPins =
@@ -34,6 +39,7 @@ public sealed class AppConfig
     public static AppConfig CreateDefault() => new()
     {
         PinnedAppsVersion = CurrentPinnedAppsVersion,
+        GamesVersion = CurrentGamesVersion,
         PinnedApps =
         {
             new PinnedApp { Name = "Netflix", Match = { "Netflix" }, Color = "#E50914" },
@@ -46,27 +52,27 @@ public sealed class AppConfig
         },
         Emulators =
         {
-            new EmulatorConfig { Id = "dolphin", Name = "Dolphin", Arguments = "-b -C Dolphin.Interface.ConfirmStop=False -C Dolphin.Display.Fullscreen=True -e \"{rom}\"" },
-            new EmulatorConfig { Id = "redream", Name = "Redream", Arguments = "\"{rom}\"" },
+            new EmulatorConfig { Id = "dolphin", Name = "Dolphin", Arguments = "-b -C Dolphin.Interface.ConfirmStop=False -C Dolphin.Display.Fullscreen=True -C Graphics.Settings.BorderlessFullscreen=True -e \"{rom}\"" },
+            new EmulatorConfig { Id = "redream", Name = "Redream", Arguments = "--mode=\"borderless fullscreen\" \"{rom}\"" },
         },
         Systems =
         {
             new GameSystem
             {
                 Id = "gamecube", Name = "GameCube", Emulator = "dolphin",
-                Extensions = { ".iso", ".gcm", ".rvz", ".ciso", ".gcz" },
+                Extensions = { ".iso", ".gcm", ".rvz", ".wia", ".ciso", ".gcz", ".tgc" },
                 LibretroRepo = "Nintendo_-_GameCube", ArtAspect = 0.71, Color = "#5A4FCF",
             },
             new GameSystem
             {
                 Id = "wii", Name = "Wii", Emulator = "dolphin",
-                Extensions = { ".iso", ".rvz", ".wbfs", ".wia", ".gcz", ".ciso" },
+                Extensions = { ".iso", ".rvz", ".wbfs", ".wia", ".gcz", ".ciso", ".wad" },
                 LibretroRepo = "Nintendo_-_Wii", ArtAspect = 0.71, Color = "#2B9BD6",
             },
             new GameSystem
             {
                 Id = "dreamcast", Name = "Dreamcast", Emulator = "redream",
-                Extensions = { ".gdi", ".cdi", ".chd" },
+                Extensions = { ".gdi", ".cdi", ".chd", ".cue" },
                 LibretroRepo = "Sega_-_Dreamcast", ArtAspect = 1.0, Color = "#E2631C",
             },
         },
@@ -95,7 +101,47 @@ public sealed class AppConfig
             if (!Systems.Any(x => string.Equals(x.Id, s.Id, StringComparison.OrdinalIgnoreCase)))
                 Systems.Add(s);
         foreach (var p in PinnedApps) { p.Match ??= new(); p.Exclude ??= new(); if (p.Match.Count == 0) p.Match.Add(p.Name); }
-        foreach (var s in Systems) s.Extensions ??= new();
+        foreach (var s in Systems) { s.Extensions ??= new(); s.RomFolder ??= ""; }
+        RomFolder ??= "";
+        if (GamesVersion < 1) ShareOneRomFolder(d);
+        GamesVersion = CurrentGamesVersion;
+    }
+
+    /// <summary>
+    /// Older versions had a folder for each system. If those sit side by side, the folder they're in becomes the
+    /// shared one; otherwise they stay as they are.
+    /// </summary>
+    void ShareOneRomFolder(AppConfig defaults)
+    {
+        var builtIn = new List<GameSystem>();
+        foreach (var d in defaults.Systems)
+        {
+            var mine = Systems.First(s => string.Equals(s.Id, d.Id, StringComparison.OrdinalIgnoreCase));
+            builtIn.Add(mine);
+            mine.Extensions.AddRange(d.Extensions.Except(mine.Extensions, StringComparer.OrdinalIgnoreCase).ToList());
+        }
+        foreach (var d in defaults.Emulators)
+        {
+            var mine = FindEmulator(d.Id)!;
+            // Only if they're still the old defaults.
+            if (mine.Arguments is "\"{rom}\"" or "-b -C Dolphin.Interface.ConfirmStop=False -C Dolphin.Display.Fullscreen=True -e \"{rom}\"")
+                mine.Arguments = d.Arguments;
+        }
+
+        if (RomFolder.Length > 0) return;
+        var folders = builtIn.Select(s => Path.TrimEndingDirectorySeparator(s.RomFolder)).Where(f => f.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (folders.Count == 0) return;
+        var shared = folders[0];
+        if (folders.Count > 1)
+        {
+            var parents = folders.Select(f => Path.GetDirectoryName(f)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            // Not a whole drive: that would mean searching everything on it.
+            if (parents.Count != 1 || parents[0] is not { } parent || Path.GetDirectoryName(parent) is null) return;
+            shared = parent;
+        }
+        RomFolder = shared;
+        foreach (var s in builtIn) s.RomFolder = "";
     }
 
     public EmulatorConfig? FindEmulator(string id) =>
@@ -128,6 +174,7 @@ public sealed class GameSystem
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public string Emulator { get; set; } = "";
+    /// <summary>Optional folder just for this system, on top of the shared one.</summary>
     public string RomFolder { get; set; } = "";
     public List<string> Extensions { get; set; } = new();
     /// <summary>libretro-thumbnails repository used for box art downloads.</summary>

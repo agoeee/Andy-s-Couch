@@ -23,7 +23,7 @@ public abstract class Observable : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
 
-public enum TileKind { PinnedApp, App, Game, Setup }
+public enum TileKind { PinnedApp, App, Emulator, Game, Setup }
 
 public sealed class TileVm : Observable
 {
@@ -131,7 +131,7 @@ public sealed class TileVm : Observable
 
     public Visibility OpenNoteVisibility => _isOpen ? Visibility.Visible : Visibility.Collapsed;
 
-    bool IsAppTile => Kind is TileKind.PinnedApp or TileKind.App;
+    bool IsAppTile => Kind is TileKind.PinnedApp or TileKind.App or TileKind.Emulator;
 
     public Visibility BannerVisibility => _banner is not null ? Visibility.Visible : Visibility.Collapsed;
 
@@ -147,7 +147,7 @@ public sealed class TileVm : Observable
     {
         Brush b = Kind switch
         {
-            TileKind.App => new SolidColorBrush(Color.FromRgb(0x26, 0x29, 0x32)),
+            TileKind.App or TileKind.Emulator => new SolidColorBrush(Color.FromRgb(0x26, 0x29, 0x32)),
             TileKind.PinnedApp => new SolidColorBrush(Accent),
             _ => new LinearGradientBrush(Accent, Darken(Accent, 0.45), 45),
         };

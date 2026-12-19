@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -31,6 +32,8 @@ public sealed class AppAudio
     /// </summary>
     readonly HashSet<string> _muted = new(StringComparer.OrdinalIgnoreCase);
     readonly string _stateFile;
+    /// <summary>Apps that stay audible until they're in front: see <see cref="KeepAudible"/>.</summary>
+    readonly ConcurrentDictionary<WindowTarget, bool> _keepAudible = new();
 
     public AppAudio(string stateFile)
     {
@@ -45,6 +48,12 @@ public sealed class AppAudio
         if (!_apps.Any(a => a.Target == target)) _apps.Add(new Entry { Target = target });
     }
 
+    /// <summary>
+    /// Call before bringing an app to the front or closing it, followed by <see cref="Update"/>. Windows remembers
+    /// a mute after a program closes, so one that closed while muted would be silent when opened without the couch.
+    /// </summary>
+    public void KeepAudible(WindowTarget target) => _keepAudible[target] = true;
+
     /// <summary>Mutes every tracked app except the one in front, and gives that one its sound back.</summary>
     public void Update(IntPtr frontWindow)
     {
@@ -55,6 +64,7 @@ public sealed class AppAudio
         {
             var window = AppWindows.Belongs(frontWindow, a.Target) ? frontWindow : AppWindows.Find(a.Target);
             a.InFront = window != IntPtr.Zero && window == frontWindow;
+            if (a.InFront) _keepAudible.TryRemove(a.Target, out _);
             if (window != IntPtr.Zero)
             {
                 a.ProcessId = AppWindows.GetAppProcessId(window);
@@ -68,7 +78,7 @@ public sealed class AppAudio
             }
         }
 
-        var quiet = _apps.Where(a => !a.InFront && a.ProcessId != 0 && a.ProcessId != front).Select(a => a.ProcessId).ToHashSet();
+        var quiet = _apps.Where(a => !a.InFront && a.ProcessId != 0 && a.ProcessId != front && !_keepAudible.ContainsKey(a.Target)).Select(a => a.ProcessId).ToHashSet();
         ApplyMutes(quiet);
 
         var pause = _apps.Where(a => !a.InFront && a.GuestId is not null && a.ProcessId == front).Select(a => a.GuestId!).ToList();

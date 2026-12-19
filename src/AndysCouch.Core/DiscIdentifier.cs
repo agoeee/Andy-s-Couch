@@ -1,0 +1,112 @@
+using System.Buffers.Binary;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace AndysCouch.Core;
+
+/// <summary>
+/// Looks inside a game file to see which console it's for. GameCube, Wii and Dreamcast games can then share
+/// one folder, although they use the same file types as each other and as other consoles.
+/// </summary>
+public static partial class DiscIdentifier
+{
+    public const string GameCube = "gamecube", Wii = "wii", Dreamcast = "dreamcast";
+
+    const uint GameCubeMagic = 0xC2339F3D, WiiMagic = 0x5D1C9EA3;
+
+    /// <summary>The system ID of the console a file is for, or null if it isn't a game for any of the three.</summary>
+    public static string? Identify(string path)
+    {
+        try
+        {
+            return Path.GetExtension(path).ToLowerInvariant() switch
+            {
+                ".gdi" or ".cdi" => Dreamcast, // only the Dreamcast has these
+                ".cue" => IsDreamcastCue(path) ? Dreamcast : null,
+                ".chd" => IsCdChd(path) ? Dreamcast : null,
+                _ => IdentifyNintendo(path),
+            };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    static string? IdentifyNintendo(string path)
+    {
+        using var f = File.OpenRead(path);
+        var head = Read(f, 0, 0x60);
+        if (head.Length < 0x60) return null;
+
+        switch (Encoding.Latin1.GetString(head, 0, 4))
+        {
+            case "RVZ\x01" or "WIA\x01": // the disc type is the first thing in the second header
+                return BinaryPrimitives.ReadUInt32BigEndian(head.AsSpan(0x48)) switch { 1 => GameCube, 2 => Wii, _ => null };
+            case "\x01\xC0\x0B\xB1": // GCZ
+                return BinaryPrimitives.ReadUInt32LittleEndian(head.AsSpan(4)) switch { 0 => GameCube, 1 => Wii, _ => null };
+            case "\xAE\x0F\x38\xA2": // TGC
+                return GameCube;
+            case "CISO":
+                return FromDiscHeader(Read(f, 0x8000, 0x20));
+            case "WBFS":
+                return FromDiscHeader(Read(f, 1L << Math.Min((int)head[8], 20), 0x20));
+            case "\0\0\0\x20" when head[4] == 'I' && head[5] is (byte)'s' or (byte)'b': // WAD (WiiWare and Virtual Console)
+                return Wii;
+            default:
+                return FromDiscHeader(head);
+        }
+    }
+
+    static string? FromDiscHeader(byte[] h)
+    {
+        if (h.Length < 0x20) return null;
+        if (BinaryPrimitives.ReadUInt32BigEndian(h.AsSpan(0x18)) == WiiMagic) return Wii;
+        return BinaryPrimitives.ReadUInt32BigEndian(h.AsSpan(0x1C)) == GameCubeMagic ? GameCube : null;
+    }
+
+    /// <summary>A .cue is used for CDs of many consoles. Dreamcast ones have a high density area, or Sega's name at the start of a track.</summary>
+    static bool IsDreamcastCue(string path)
+    {
+        if (new FileInfo(path).Length > 1 << 20) return false;
+        var text = File.ReadAllText(path);
+        if (text.Contains("HIGH-DENSITY AREA", StringComparison.OrdinalIgnoreCase)) return true;
+
+        var folder = Path.GetDirectoryName(path) ?? "";
+        foreach (Match m in CueFileRegex().Matches(text))
+        {
+            var track = Path.Combine(folder, m.Groups[1].Value);
+            if (!File.Exists(track)) continue;
+            using var f = File.OpenRead(track);
+            // A track can start with a two second gap: 150 sectors of 2352 bytes.
+            if (Read(f, 0, 152 * 2352).AsSpan().IndexOf("SEGA SEGAKATANA"u8) >= 0) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Whether a .chd holds a CD or GD-ROM rather than a hard disk, DVD or arcade board. Which console a CD is for
+    /// can't be seen without unpacking it, so CDs are taken to be Dreamcast games.
+    /// </summary>
+    static bool IsCdChd(string path)
+    {
+        using var f = File.OpenRead(path);
+        var head = Read(f, 0, 0x40);
+        if (head.Length < 0x40 || !head.AsSpan().StartsWith("MComprHD"u8)) return false;
+        if (BinaryPrimitives.ReadUInt32BigEndian(head.AsSpan(12)) != 5) return true; // older versions keep this elsewhere
+        var tag = Read(f, (long)BinaryPrimitives.ReadUInt64BigEndian(head.AsSpan(0x30)), 4);
+        return Encoding.Latin1.GetString(tag) is "CHGD" or "CHGT" or "CHT2" or "CHTR" or "CHCD";
+    }
+
+    static byte[] Read(FileStream f, long offset, int count)
+    {
+        if (offset < 0 || offset >= f.Length) return [];
+        f.Position = offset;
+        var buffer = new byte[count];
+        int got = f.ReadAtLeast(buffer, count, throwOnEndOfStream: false);
+        return got == count ? buffer : buffer[..got];
+    }
+
+    [GeneratedRegex("^\\s*FILE\\s+\"?(.+?)\"?\\s+BINARY", RegexOptions.IgnoreCase | RegexOptions.Multiline)]
+    private static partial Regex CueFileRegex();
+}

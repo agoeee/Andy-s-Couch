@@ -7,36 +7,26 @@ namespace AndysCouch.Platform;
 public static class WindowFocus
 {
     /// <summary>
-    /// Brings a window to the front even when another app has focus. Windows normally blocks this, so it
-    /// borrows the foreground thread's input queue and, only if that isn't enough, taps Alt. The app in
-    /// front sees that tap too, and it can open a menu there.
+    /// Brings a window to the front even when another app has focus. Windows only allows that for the program
+    /// that had the last input, so if needed this sends a mouse event that does nothing, then a tap on Alt (the
+    /// app in front sees that one, and it can open a menu there). Don't use AttachThreadInput for this: when the
+    /// app in front is busy, it freezes both that app and the couch.
     /// </summary>
     public static void Bring(IntPtr hwnd)
     {
-        if (Native.IsIconic(hwnd)) Native.ShowWindow(hwnd, Native.SW_RESTORE);
+        if (Native.IsIconic(hwnd)) Native.ShowWindowAsync(hwnd, Native.SW_RESTORE);
+        if (TryBring(hwnd)) return;
 
-        var fg = Native.GetForegroundWindow();
-        if (fg == hwnd) return;
+        Native.mouse_event(Native.MOUSEEVENTF_MOVE, 0, 0, 0, UIntPtr.Zero);
+        if (TryBring(hwnd)) return;
 
-        uint fgThread = Native.GetWindowThreadProcessId(fg, out _);
-        uint myThread = Native.GetCurrentThreadId();
-        bool attached = fgThread != 0 && fgThread != myThread && Native.AttachThreadInput(myThread, fgThread, true);
-        try
-        {
-            Native.BringWindowToTop(hwnd);
-            Native.SetForegroundWindow(hwnd);
-            if (Native.GetForegroundWindow() == hwnd) return;
-
-            Native.keybd_event(Native.VK_MENU, 0, 0, UIntPtr.Zero);
-            Native.keybd_event(Native.VK_MENU, 0, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
-            Native.BringWindowToTop(hwnd);
-            Native.SetForegroundWindow(hwnd);
-        }
-        finally
-        {
-            if (attached) Native.AttachThreadInput(myThread, fgThread, false);
-        }
+        Native.keybd_event(Native.VK_MENU, 0, 0, UIntPtr.Zero);
+        Native.keybd_event(Native.VK_MENU, 0, Native.KEYEVENTF_KEYUP, UIntPtr.Zero);
+        TryBring(hwnd);
     }
+
+    static bool TryBring(IntPtr hwnd) =>
+        Native.GetForegroundWindow() == hwnd || (Native.SetForegroundWindow(hwnd) && Native.GetForegroundWindow() == hwnd);
 }
 
 [SupportedOSPlatform("windows")]
