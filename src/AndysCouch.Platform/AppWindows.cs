@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using AndysCouch.Core;
 
 namespace AndysCouch.Platform;
 
@@ -422,6 +423,33 @@ public static class AppWindows
     /// The window is exactly the size of its monitor and has no frame. Size alone isn't enough: Edge reopens
     /// a web app at its last size, which can be the whole monitor with the title bar still showing.
     /// </summary>
+    /// <summary>Lets the mouse click whatever is behind a window.</summary>
+    public static void MakeClickThrough(IntPtr hwnd)
+    {
+        var ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
+        SetWindowLongPtr(hwnd, GWL_EXSTYLE, new IntPtr(ex | WS_EX_TRANSPARENT | WS_EX_LAYERED));
+    }
+
+    /// <summary>Moves a window (in screen pixels) above all others without giving it focus.</summary>
+    public static void PlaceOnTop(IntPtr hwnd, int x, int y, int width, int height) =>
+        SetWindowPos(hwnd, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
+
+    /// <summary>Where a window is on the screen, in pixels.</summary>
+    public static ScreenRect Bounds(IntPtr hwnd) =>
+        GetWindowRect(hwnd, out var r) ? new ScreenRect(r.left, r.top, r.right, r.bottom) : default;
+
+    /// <summary>Modern Windows apps such as Apple Music, where the arrow keys already work.</summary>
+    public static bool HandlesArrows(IntPtr hwnd) => ClassName(hwnd) == "WinUIDesktopWin32WindowClass";
+
+    public static void MoveCursor(int x, int y) => SetCursorPos(x, y);
+
+    public static void Click(int x, int y)
+    {
+        SetCursorPos(x, y);
+        Native.mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero); // left button down
+        Native.mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero); // and up
+    }
+
     static bool IsFullScreen(IntPtr hwnd) =>
         !IsIconic(hwnd) && !HasFrame(hwnd) && GetWindowRect(hwnd, out var r) && TryGetMonitorRect(hwnd, out var m) &&
         r.left == m.left && r.top == m.top && r.right == m.right && r.bottom == m.bottom;
@@ -459,14 +487,15 @@ public static class AppWindows
     const uint GW_OWNER = 4;
     const int GWL_STYLE = -16, GWL_EXSTYLE = -20;
     const long WS_CAPTION = 0x00C00000, WS_THICKFRAME = 0x00040000;
-    const long WS_EX_TOOLWINDOW = 0x00000080, WS_EX_NOACTIVATE = 0x08000000, WS_EX_LAYERED = 0x00080000;
+    const long WS_EX_TOOLWINDOW = 0x00000080, WS_EX_NOACTIVATE = 0x08000000, WS_EX_LAYERED = 0x00080000, WS_EX_TRANSPARENT = 0x00000020;
+    static readonly IntPtr HWND_TOPMOST = new(-1);
     const uint LWA_ALPHA = 2;
     const int DWMWA_CLOAKED = 14;
     const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
     const uint WM_CLOSE = 0x0010;
     const uint MONITOR_DEFAULTTONEAREST = 2;
     const uint SMTO_ABORTIFHUNG = 2;
-    const uint SWP_FRAMECHANGED = 0x0020, SWP_NOOWNERZORDER = 0x0200;
+    const uint SWP_FRAMECHANGED = 0x0020, SWP_NOACTIVATE = 0x0010, SWP_NOOWNERZORDER = 0x0200;
     const byte VK_LWIN = 0x5B, VK_SHIFT = 0x10, VK_RETURN = 0x0D, VK_F11 = 0x7A;
     const uint KEYEVENTF_KEYUP = 0x0002;
 
@@ -507,6 +536,7 @@ public static class AppWindows
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
     [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr mon, ref MONITORINFO mi);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
     [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);

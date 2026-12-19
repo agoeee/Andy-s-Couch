@@ -17,7 +17,7 @@ namespace AndysCouch;
 
 public partial class MainWindow : Window
 {
-    const int HomeHotkeyId = 0xC0C;
+    const int HomeHotkeyId = 0xC0C, RemoteHomeHotkeyId = 0xC0D;
 
     readonly ConfigStore _store = new(System.IO.Path.Combine(ConfigStore.DefaultDataFolder, "config.json"));
     readonly AppConfig _config;
@@ -29,6 +29,12 @@ public partial class MainWindow : Window
 
     GamepadPoller? _gamepad;
     RawInputGamepads? _rawPads;
+    AppNavigator? _navigator;
+    RemoteKeys? _remoteKeys;
+    /// <summary>The hidden menu is open over an app, so the remote's keys go to the menu. Read by the key hook.</summary>
+    volatile bool _menuHasKeys;
+    /// <summary>The window of the app (not game) the couch opened, or 0. Read by the key hook.</summary>
+    long _appInFront;
     IntPtr _hwnd;
     List<RowVm> _rows = new();
     TileVm? _focused;
@@ -96,6 +102,8 @@ public partial class MainWindow : Window
         HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
         if (!GlobalHotkey.RegisterHome(_hwnd, HomeHotkeyId))
             Debug.WriteLine("Ctrl+Alt+Home is already used by another app.");
+        if (!GlobalHotkey.RegisterRemoteHome(_hwnd, RemoteHomeHotkeyId))
+            Debug.WriteLine("A remote's Home button is already used by another app.");
 
         _config.LaunchAtLogin = SystemSettings.IsLaunchAtLogin();
 
@@ -112,6 +120,10 @@ public partial class MainWindow : Window
         _overlay.BackToCouch += BackToCouch;
         _overlayHwnd = new System.Windows.Interop.WindowInteropHelper(_overlay).EnsureHandle();
         _overlay.CloseApp += () => { if (_session is { } s) _ = CloseSessionAsync(s); };
+        _overlay.IsVisibleChanged += (_, _) => _menuHasKeys = _overlay is { IsOpen: true, Sticky: true };
+        _navigator = new AppNavigator();
+        _navigator.NowhereBack += () => { if (!IsCouchInFront()) OpenMenu(); };
+        _remoteKeys = new RemoteKeys(TakeRemoteKey);
         _watch.Tick += Watch_Tick;
         _watch.Start();
         _openApps.Tick += (_, _) => _ = UpdateOpenNotesAsync();
@@ -143,6 +155,9 @@ public partial class MainWindow : Window
     void Window_Closed(object? sender, EventArgs e)
     {
         GlobalHotkey.Unregister(_hwnd, HomeHotkeyId);
+        GlobalHotkey.Unregister(_hwnd, RemoteHomeHotkeyId);
+        _remoteKeys?.Dispose();
+        _navigator?.Dispose();
         _watch.Stop();
         try { if (_audioUpdate.Wait(3000)) Task.Run(_audio.Release).Wait(3000); }
         catch (AggregateException ex) { App.Log(ex); }
@@ -167,6 +182,11 @@ public partial class MainWindow : Window
         {
             handled = true;
             HomePressed();
+        }
+        if (msg == GlobalHotkey.WM_HOTKEY && wParam.ToInt32() == RemoteHomeHotkeyId)
+        {
+            handled = true;
+            RemoteHomePressed();
         }
         return IntPtr.Zero;
     }
@@ -637,10 +657,51 @@ public partial class MainWindow : Window
         if (s is not null && _overlay is not null)
         {
             if (_overlay.IsOpen && _overlay.Sticky) _overlay.HideMenu();
-            else _overlay.ShowFor(s.Title, s.IsGame, sticky: true);
+            else OpenMenu();
             return;
         }
         ShowCouch();
+    }
+
+    /// <summary>Home on a TV remote goes straight to the couch, like on a TV. Without this, Windows opens a browser.</summary>
+    void RemoteHomePressed()
+    {
+        if (_curtain || _presenting) return;
+        if (!IsCouchInFront()) BackToCouch();
+        else if (!_dialogOpen && !_busy) CloseSettings();
+    }
+
+    /// <summary>Opens the hidden menu over the app in front, until something is chosen.</summary>
+    void OpenMenu()
+    {
+        if (_session is not { } s || _overlay is null) return;
+        _overlay.ShowFor(s.Title, s.IsGame, sticky: true);
+        _menuHasKeys = true; // it may have been open already, for the mouse
+    }
+
+    /// <summary>Whether a key should go to the couch instead of the app in front. Runs on the key hook's thread.</summary>
+    bool TakeRemoteKey(int key)
+    {
+        if (_menuHasKeys)
+        {
+            PadAction? action = key switch
+            {
+                RemoteKeys.Up => PadAction.Up,
+                RemoteKeys.Down => PadAction.Down,
+                RemoteKeys.Enter => PadAction.Select,
+                RemoteKeys.Back or RemoteKeys.Escape => PadAction.Back,
+                RemoteKeys.Menu => PadAction.Menu,
+                _ => null,
+            };
+            if (action is { } a) Dispatcher.InvokeAsync(() => { if (_overlay is { IsOpen: true }) _overlay.HandlePad(a); });
+            return true;
+        }
+        if (key == RemoteKeys.Menu && _appInFront != 0 && AppWindows.Foreground() == (IntPtr)_appInFront)
+        {
+            Dispatcher.InvokeAsync(OpenMenu);
+            return true;
+        }
+        return _navigator?.Take(key) ?? false;
     }
 
     void HandleAction(PadAction action)
@@ -770,7 +831,7 @@ public partial class MainWindow : Window
                 case TileKind.PinnedApp:
                 case TileKind.App:
                 case TileKind.Emulator:
-                    await OpenAppAsync(tile.Title, tile.App!);
+                    await OpenAppAsync(tile.Title, tile.App!, forTv: tile.Kind == TileKind.PinnedApp);
                     return;
 
                 case TileKind.Game:
@@ -806,10 +867,10 @@ public partial class MainWindow : Window
     /// Opens an app with the couch pinned on top, so its small first window and the jump to full screen
     /// happen out of sight. The app still has focus back there, which its full screen shortcut needs.
     /// </summary>
-    async Task OpenAppAsync(string title, AppEntry app)
+    async Task OpenAppAsync(string title, AppEntry app, bool forTv)
     {
         SetCurtain(true);
-        try { await OpenAppBehindCouchAsync(title, app); }
+        try { await OpenAppBehindCouchAsync(title, app, forTv); }
         finally { SetCurtain(false); }
     }
 
@@ -820,7 +881,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Brings up the app if it's already running; otherwise starts it and waits for its window.</summary>
-    async Task OpenAppBehindCouchAsync(string title, AppEntry app)
+    async Task OpenAppBehindCouchAsync(string title, AppEntry app, bool forTv)
     {
         var target = Launcher.TargetFor(app);
         if (target is not null)
@@ -830,7 +891,7 @@ public partial class MainWindow : Window
             {
                 var found = new LaunchSession
                 {
-                    Title = title, IsGame = false, Target = target, Window = existing,
+                    Title = title, IsGame = false, ForTv = forTv, Target = target, Window = existing,
                     Process = AppWindows.TryGetProcess(AppWindows.GetAppProcessId(existing)),
                 };
                 _session = found;
@@ -841,6 +902,7 @@ public partial class MainWindow : Window
 
         ShowToast($"Opening {title}…");
         var session = Launcher.LaunchApp(app);
+        session.ForTv = forTv;
         _session = session;
 
         // The app may ask something or report a problem before it opens (Plex does when an update fails).
@@ -1038,6 +1100,9 @@ public partial class MainWindow : Window
         var s = _session;
         bool atTop = AppWindows.CursorAtTopEdge();
         UpdateSound(s);
+        var app = s is { IsGame: false } && !_presenting && !_curtain ? s.Window : IntPtr.Zero;
+        Interlocked.Exchange(ref _appInFront, app);
+        _navigator?.SetTarget(app != IntPtr.Zero && s!.ForTv && _config.ArrowsInApps && AppWindows.Foreground() == app && !AppWindows.HandlesArrows(app) ? app : IntPtr.Zero);
         // Wait until a window has finished going full screen: a second try would toggle it back.
         if (_presenting) return;
         if (s is null && TryPickUpNewWindow()) return;
@@ -1208,6 +1273,7 @@ public partial class MainWindow : Window
             _config.LaunchAtLogin = v;
         }));
         _settings.Add(Toggle("Full screen for apps", () => _config.FullScreenStoreApps, v => _config.FullScreenStoreApps = v));
+        _settings.Add(Toggle("Remote arrows move a highlight in apps", () => _config.ArrowsInApps, v => _config.ArrowsInApps = v));
         _settings.Add(Toggle("Mute apps that aren't in front", () => _config.MuteHiddenApps, v => _config.MuteHiddenApps = v));
         _settings.Add(Toggle("Auto-hide the taskbar", () => _config.AutoHideTaskbar, v =>
         {
