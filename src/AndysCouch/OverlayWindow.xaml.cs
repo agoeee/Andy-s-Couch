@@ -111,7 +111,7 @@ public partial class OverlayWindow : Window
     }
 
     void UpdateHint() =>
-        HintText.Text = Sticky ? "A  Select      B  Hide" : "Click an option, or keep still to hide";
+        HintText.Text = Sticky ? "A  Select      B  Hide" : "Click an option, or move away to hide";
 
     void Select(int index)
     {

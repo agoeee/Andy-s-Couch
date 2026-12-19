@@ -37,8 +37,6 @@ public partial class MainWindow : Window
     readonly DispatcherTimer _watch = new() { Interval = TimeSpan.FromMilliseconds(150) };
     readonly DispatcherTimer _openApps = new() { Interval = TimeSpan.FromSeconds(1) };
     bool _checkingOpenApps;
-    int _cursorX, _cursorY;
-    bool _cursorKnown;
     bool _launching;
     /// <summary>The couch is pinned on top, hiding an app while it opens and goes full screen.</summary>
     bool _curtain;
@@ -807,12 +805,12 @@ public partial class MainWindow : Window
     /// <summary>
     /// Runs every 150 ms: notices when the app or game has closed (then shows the couch),
     /// follows apps that swap their splash window for a main window, and shows the hidden
-    /// menu when the mouse moves over a running app.
+    /// menu when the mouse is pushed to the top of the screen over a running app.
     /// </summary>
     void Watch_Tick(object? sender, EventArgs e)
     {
         var s = _session;
-        bool moved = CursorMoved();
+        bool atTop = AppWindows.CursorAtTopEdge();
         UpdateSound(s);
         // Wait until a window has finished going full screen: a second try would toggle it back.
         if (_presenting) return;
@@ -856,7 +854,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (moved)
+        // Only pushing the mouse all the way to the top of the screen brings the menu down.
+        if (atTop)
         {
             if (_overlay.IsOpen) _overlay.NoteMouseActivity();
             else _overlay.ShowFor(s.Title, s.IsGame, sticky: false);
@@ -909,14 +908,6 @@ public partial class MainWindow : Window
             }
             catch (Exception ex) { App.Log(ex); }
         });
-    }
-
-    bool CursorMoved()
-    {
-        if (!AppWindows.CursorPosition(out int x, out int y)) return false;
-        bool moved = _cursorKnown && Math.Abs(x - _cursorX) + Math.Abs(y - _cursorY) > 6;
-        _cursorX = x; _cursorY = y; _cursorKnown = true;
-        return moved;
     }
 
     // ---------------------------------------------------------------- settings

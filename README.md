@@ -59,7 +59,7 @@ Apps that are already running have a **Still open** note on their tile. They're 
 
 There's a hidden menu over whatever you opened:
 
-- **Move the mouse** and it slides down from the top for a few seconds, or
+- **Push the mouse all the way to the top of the screen** and it slides down (it hides again a few seconds after you move away), or
 - **press PS / Home**, **hold View + Start** (Share/Create + Options, - and +), or press **Ctrl+Alt+Home** to open it until you choose.
 
 | Menu option | Does |

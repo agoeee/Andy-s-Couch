@@ -268,6 +268,15 @@ public static class AppWindows
         finally { CloseHandle(h); }
     }
 
+    /// <summary>True when the mouse is pushed against the top edge of whichever screen it's on.</summary>
+    public static bool CursorAtTopEdge(int pixels = 2)
+    {
+        if (!GetCursorPos(out var p)) return false;
+        var mi = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
+        if (!GetMonitorInfo(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), ref mi)) return false;
+        return p.Y <= mi.rcMonitor.top + pixels;
+    }
+
     public static bool CursorPosition(out int x, out int y)
     {
         bool ok = GetCursorPos(out var p);
@@ -456,6 +465,7 @@ public static class AppWindows
     [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr mon, ref MONITORINFO mi);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
     [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);
