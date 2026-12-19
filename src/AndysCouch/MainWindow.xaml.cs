@@ -195,10 +195,23 @@ public partial class MainWindow : Window
 
         var appsTask = _firstApps ?? SafeGetAppsAsync();
         _firstApps = null;
+        bool scanFailed = false;
         var gamesTask = Task.Run(() =>
         {
-            _gameFolders.Watch(_config.Systems.Select(s => s.RomFolder).Append(_config.RomFolder).Where(f => f.Length > 0));
-            return RomScanner.Scan(_config);
+            try
+            {
+                _gameFolders.Watch(_config.Systems.Select(s => s.RomFolder).Append(_config.RomFolder).Where(f => f.Length > 0));
+                return RomScanner.Scan(_config);
+            }
+            catch (Exception ex)
+            {
+                // The apps still work, and so do the games found before.
+                App.Log(ex);
+                scanFailed = true;
+                var games = new Dictionary<string, List<RomEntry>>();
+                foreach (var s in _config.Systems) games[s.Id] = _scan.Games.GetValueOrDefault(s.Id) ?? new();
+                return new ScanResult(games, _scan.Packed, false);
+            }
         });
         await Task.WhenAll(appsTask, gamesTask);
         if (generation != _loadGeneration) return;
@@ -211,8 +224,9 @@ public partial class MainWindow : Window
         bool same = installed.ToHashSet().SetEquals(_installed) &&
                     _config.Systems.All(s => before.Games.TryGetValue(s.Id, out var old) && old.SequenceEqual(scan.Games[s.Id]));
         (_scan, _installed) = (scan, installed);
-        if (!same || !quiet) await ShowRowsAsync(BuildRows());
-        LoadingText.Visibility = Visibility.Collapsed;
+        try { if (!same || !quiet) await ShowRowsAsync(BuildRows()); }
+        finally { LoadingText.Visibility = Visibility.Collapsed; }
+        if (scanFailed && !quiet) ShowToast("Couldn't look through your games. The details are in error.log.");
         if (quiet) MentionNewGames(before, scan);
     }
 
@@ -891,7 +905,7 @@ public partial class MainWindow : Window
         var session = Launcher.LaunchGame(emulator, rom, core);
         _session = _game = session;
 
-        var window = await AppWindows.WaitForAsync(session.Target!, LaunchTimeout);
+        var window = await AppWindows.WaitForAsync(session.Target!, LaunchTimeout, process: session.Process);
         if (!ReferenceEquals(_session, session)) return;
         if (window == IntPtr.Zero)
         {

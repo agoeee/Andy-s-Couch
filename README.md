@@ -91,7 +91,7 @@ When you quit an app or game normally, Andy's Couch comes back to the front by i
 
 ## Updates
 
-Settings → **Check for updates** looks for a newer build on this repo's [Releases](https://github.com/agoeee/Andy-s-Couch/releases). If there is one, select it again to download it. Andy's Couch swaps it in and restarts itself. Updates installed this way don't trigger the SmartScreen warning, because the file never passes through a browser. The couch also checks quietly each time it starts (you can turn that off). The repo must stay public for this to work.
+Settings → **Check for updates** looks for a newer build on this repo's [Releases](https://github.com/agoeee/Andy-s-Couch/releases). If there is one, select it again to download it. Andy's Couch swaps it in and restarts itself. Updates installed this way don't trigger the SmartScreen warning, because the file never passes through a browser. The download is only used if it matches the checksum GitHub lists for it. The couch also checks quietly each time it starts (you can turn that off). The repo must stay public for this to work.
 
 
 ## Settings file
@@ -106,10 +106,16 @@ Everything is saved in `%AppData%\AndysCouch\config.json`. It's safe to edit by 
 - add another emulator and system, e.g. PCSX2 for PS2:
 
 ```json
-"emulators": [ { "id": "pcsx2", "name": "PCSX2", "exePath": "C:\\Emulators\\PCSX2\\pcsx2-qt.exe", "arguments": "-fullscreen -batch \"{rom}\"" } ],
+"emulators": [ { "id": "pcsx2", "name": "PCSX2", "exePath": "C:\\Emulators\\PCSX2\\pcsx2-qt.exe", "arguments": "-batch -fullscreen -- \"{rom}\"" } ],
 "systems":   [ { "id": "ps2", "name": "PlayStation 2", "emulator": "pcsx2", "romFolder": "D:\\ROMs\\PS2",
-                 "extensions": [".iso", ".chd"], "libretroRepo": "Sony_-_PlayStation_2", "artAspect": 0.7, "color": "#1F3A93" } ]
+                 "extensions": [".iso", ".chd", ".bin"], "libretroRepo": "Sony_-_PlayStation_2", "artAspect": 0.7, "color": "#1F3A93" } ]
 ```
+
+For PCSX2:
+
+- In PCSX2, turn off **Settings → Interface → Confirm Shutdown**. Otherwise it asks before closing, the couch gets no answer and ends it after a few seconds, and a save that was still being written can be lost.
+- PCSX2 can't open `.cue` files. Games that came on a CD start from their `.bin`, so keep `.bin` in `extensions`. The couch only lists the ones that really are PlayStation 2 discs, not BIOS files or music tracks.
+- Keep the `id` as `ps2`. The couch looks inside disc images to recognise PlayStation 2 and Xbox (`xbox`) games, so they don't end up with each other or with another system. Other systems you add get every `.iso` in the shared folder that isn't recognised, unless they have a `romFolder` of their own.
 
 Box art is cached in `%AppData%\AndysCouch\art`. If something goes wrong, details are written to `%AppData%\AndysCouch\error.log`.
 

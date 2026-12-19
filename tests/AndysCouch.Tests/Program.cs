@@ -183,8 +183,35 @@ SeqEq(new[] { "Melee", "Pikmin", "Sunshine", "Zelda" }, Titles(sharedCfg, "gamec
 SeqEq(new[] { "Channel", "Deep", "Galaxy", "Kart", "Sports" }, Titles(sharedCfg, "wii"), "shared folder: wii");
 SeqEq(new[] { "Homebrew", "Jet", "Sonic" }, Titles(sharedCfg, "dreamcast"), "shared folder: dreamcast");
 SeqEq(new[] { "Mario" }, Titles(sharedCfg, "nes"), "shared folder: nes");
-sharedCfg.Systems.Add(new GameSystem { Id = "ps2", Name = "PS2", Extensions = { "ps2", ".iso" } });
-SeqEq(new[] { "Windows 11" }, Titles(sharedCfg, "ps2"), "an added system gets only what the others can't use");
+sharedCfg.Systems.Add(new GameSystem { Id = "psp", Name = "PSP", Extensions = { "psp", ".iso" } });
+SeqEq(new[] { "Windows 11" }, Titles(sharedCfg, "psp"), "an added system gets only what the others can't use");
+
+// PlayStation 2 and Xbox discs are recognised, so an added system doesn't get everything that ends in .iso.
+(int, byte[])[] SonyDisc(string boot, int sector, int skip)
+{
+    int At(int number) => number * sector + skip;
+    var entry = new byte[46];
+    (entry[0], entry[2], entry[32]) = (46, 21, 12);
+    Text("SYSTEM.CNF;1").CopyTo(entry, 33);
+    return [(At(16), Text("\x01" + "CD001")), (At(16) + 158, [20]), (At(16) + 166, [0x84, 3]), // a folder of 900 bytes, like a real one
+            (At(20), [34]), (At(20) + 34, entry), (At(21), Text(boot + @" = cdrom0:\SLUS_200.00;1")), (At(23), [0])];
+}
+Rom(@"PS2\Onimusha (USA).iso", SonyDisc("BOOT2", 2048, 0));
+Rom(@"PS2\Crash (USA) (Track 1).bin", SonyDisc("BOOT2", 2352, 24));
+Rom(@"PS2\Crash (USA) (Track 2).bin");
+Rom(@"PS2\SCPH-10000.bin");
+Rom(@"PS2\Old (USA).iso", SonyDisc("BOOT", 2048, 0));
+Rom(@"XBOX\Halo 2 (USA).iso", (0x10000, Text("MICROSOFT*XBOX*MEDIA")));
+SeqEq(new[] { "Old", "Onimusha", "Windows 11" }, Titles(sharedCfg, "psp"), "ps2 discs are for anyone while there's no ps2 system, xbox ones aren't");
+sharedCfg.Systems.Add(new GameSystem { Id = "ps2", Name = "PS2", Extensions = { ".iso", ".bin" } });
+SeqEq(new[] { "Crash", "Onimusha" }, Titles(sharedCfg, "ps2"), "ps2 gets its own discs, also from CDs");
+SeqEq(new[] { "Old", "Windows 11" }, Titles(sharedCfg, "psp"), "and other systems don't");
+sharedCfg.Systems.Single(x => x.Id == "ps2").RomFolder = Path.Combine(tmp, "roms", "PS2");
+SeqEq(new[] { "Crash", "Old", "Onimusha" }, Titles(sharedCfg, "ps2"), "own folder: unknown images count, but no BIOS files or tracks");
+sharedCfg.Systems.Single(x => x.Id == "ps2").RomFolder = "";
+sharedCfg.Systems.Add(new GameSystem { Id = "xbox", Name = "Xbox", Extensions = { ".iso" } });
+SeqEq(new[] { "Halo 2" }, Titles(sharedCfg, "xbox"), "xbox gets its own discs");
+Eq("Crash (USA)", TitleCleaner.SourceName("Crash (USA) (Track 1).bin"), "a CD is named without its track");
 Rom(@"SNES\Metroid (U).smc");
 Rom(@"SNES\F-Zero (U).sfc");
 Rom(@"N64\Super Mario 64 (USA).z64");
@@ -316,6 +343,14 @@ Eq(false, store.Load().Systems[1].Extensions.Contains(".cue"), "removed file typ
 Eq(@"D:\GC", Migrate(@"D:\GC", "").RomFolder, "a single folder becomes the shared one");
 var apart = Migrate(@"C:\GC", @"C:\DC");
 Eq(("", @"C:\GC"), (apart.RomFolder, apart.Systems[0].RomFolder), "a whole drive is never searched");
+File.WriteAllText(store.Path, "{ \"emulators\": [ null ], \"systems\": [ { \"id\": \"nes\", \"name\": \"A\" }, null, { \"id\": \"NES\", \"name\": \"B\" }, { \"name\": \"C\" } ] }");
+var doubled = store.Load();
+SeqEq(new[] { "nes", "NES-2", "system" }, doubled.Systems.Take(3).Select(x => x.Id), "systems with the same ID, or none, stay apart");
+Eq(doubled.Systems.Count, RomScanner.Scan(doubled).Games.Count, "and can be scanned");
+SeqEq(new[] { "nes", "NES-2", "system" }, store.Load().Systems.Take(3).Select(x => x.Id), "and keep their IDs");
+using (File.Open(store.Path, FileMode.Open, FileAccess.Read, FileShare.None))
+    Eq(true, Fails<IOException>(() => store.Load()), "settings that stay locked are reported, not replaced");
+bool Fails<TError>(Action a) where TError : Exception { try { a(); return false; } catch (TError) { return true; } }
 File.WriteAllText(store.Path, "{ not json");
 Eq(7, store.Load().PinnedApps.Count, "broken file -> defaults");
 Eq(true, File.Exists(store.Path + ".bak"), "broken file backed up");
@@ -397,6 +432,9 @@ Eq(new PadState() with { B = true, Left = true }, HidPadParser.Parse(HidPadParse
 // DualSense over Bluetooth, short default report: like DS4 (buttons at 5); hat 2 = right.
 var ds5Short = Report(10, (0, 0x01), (1, 128), (2, 128), (3, 128), (4, 128), (5, 0x02));
 Eq(new PadState() with { Right = true }, HidPadParser.Parse(HidPadParser.SonyVendor, DS5, ds5Short), "ds5 bt short");
+// Windows pads that one to 78 bytes. The triggers are where USB has the buttons, so idle used to look like Up.
+var ds5Padded = Report(78, (0, 0x01), (1, 128), (2, 128), (3, 128), (4, 128), (5, 0x08));
+Eq(new PadState(), HidPadParser.Parse(HidPadParser.SonyVendor, DS5, ds5Padded), "ds5 bt short, padded, idle");
 // DualSense over Bluetooth, full report 0x31: sticks at 2-5, buttons at 9; hat 5 = down-left; Options.
 var ds5Bt = Report(78, (0, 0x31), (2, 128), (3, 128), (4, 128), (5, 128), (9, 0x05), (10, 0x20));
 Eq(new PadState() with { Down = true, Left = true, Start = true }, HidPadParser.Parse(HidPadParser.SonyVendor, DS5, ds5Bt), "ds5 bt full");
@@ -453,11 +491,12 @@ Eq<int?>(null, Updater.ParseBuild(null), "no tag");
 const string releaseJson = """
 { "tag_name": "build-7", "assets": [
   { "name": "notes.txt", "browser_download_url": "https://x/notes.txt", "size": 10 },
-  { "name": "AndysCouch.exe", "browser_download_url": "https://github.com/agoeee/Andy-s-Couch/releases/download/build-7/AndysCouch.exe", "size": 70000000 } ] }
+  { "name": "AndysCouch.exe", "browser_download_url": "https://github.com/agoeee/Andy-s-Couch/releases/download/build-7/AndysCouch.exe", "size": 70000000, "digest": "sha256:abc123" } ] }
 """;
 var rel = Updater.ParseLatest(releaseJson);
 Eq(7, rel?.Build, "release build");
 Eq("https://github.com/agoeee/Andy-s-Couch/releases/download/build-7/AndysCouch.exe", rel?.DownloadUrl, "release url");
+Eq("abc123", rel?.Sha256, "release checksum");
 Eq(true, Updater.ParseLatest("""{ "tag_name": "build-3", "assets": [] }""") is null, "release without exe");
 
 var upd = Path.Combine(Path.GetTempPath(), "couchupd_" + Guid.NewGuid().ToString("N"));
@@ -473,11 +512,54 @@ Eq(1_200_000L, new FileInfo(exe).Length, "new exe in place");
 Eq("old version", File.ReadAllText(exe + ".old"), "old kept as .old");
 Updater.CleanupAsync(exe).GetAwaiter().GetResult();
 Eq(false, File.Exists(exe + ".old"), "cleanup removes .old");
+// A download is only kept if it matches the checksum.
+bool Downloads(string? sha256)
+{
+    using var updater = new Updater(new HttpClient(new FakeWeb(_ => fake)));
+    try { return File.Exists(updater.DownloadAsync(new ReleaseInfo(9, "https://x/a.exe", fake.Length, sha256), exe, null).GetAwaiter().GetResult()); }
+    catch (InvalidDataException) { return false; }
+}
+Eq(true, Downloads(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(fake)).ToLowerInvariant()), "right checksum");
+File.Delete(exe + ".download");
+Eq((false, false), (Downloads(new string('0', 64)), File.Exists(exe + ".download")), "wrong checksum leaves nothing behind");
+Eq(false, Downloads(null), "no checksum");
 // A failed swap puts the original back.
 File.WriteAllText(exe, "current");
 try { Updater.Swap(exe, Path.Combine(upd, "missing.download")); } catch (FileNotFoundException) { }
 Eq("current", File.ReadAllText(exe), "failed swap restores original");
 Directory.Delete(upd, true);
 
+// ---------- BoxArtService ----------
+// Some covers in the collection are links: the download is the other file's name instead of a picture.
+var artDir = Path.Combine(Path.GetTempPath(), "couchart_" + Guid.NewGuid().ToString("N"));
+var pikmin = new RomEntry(Path.Combine(artDir, "Pikmin (USA) (Rev 1).ciso"), "Pikmin (USA) (Rev 1)", "Pikmin");
+var lost = new RomEntry(Path.Combine(artDir, "Lost (USA).ciso"), "Lost (USA)", "Lost");
+var cube = new GameSystem { Id = "gamecube", LibretroRepo = "GC" };
+byte[] png = [0x89, (byte)'P', (byte)'N', (byte)'G', 1, 2, 3];
+using (var service = new BoxArtService(artDir, new HttpClient(new FakeWeb(url =>
+    url.EndsWith("/trees/master") ? Text("""{ "tree": [ { "path": "Named_Boxarts", "type": "tree", "sha": "s1" } ] }""") :
+    url.EndsWith("/trees/s1") ? Text("""{ "tree": [ { "path": "Pikmin (USA) (Rev 1).png", "type": "blob", "sha": "a" }, { "path": "Lost (USA).png", "type": "blob", "sha": "b" } ] }""") :
+    url.Contains("Rev%201") ? Text("Pikmin (USA).png") :
+    url.Contains("Pikmin") ? png : Text("not a picture")))))
+{
+    // What an older version left behind doesn't count as art.
+    Directory.CreateDirectory(service.ArtFolder(cube));
+    var saved = Path.Combine(service.ArtFolder(cube), "Pikmin (USA) (Rev 1).png");
+    File.WriteAllText(saved, "Pikmin (USA).png");
+    Eq<string?>(null, service.FindLocalArt(cube, pikmin), "a saved link isn't art");
+    Eq(1, service.DownloadMissingAsync(cube, new[] { pikmin, lost }, null, default).GetAwaiter().GetResult(), "linked cover downloaded");
+    Eq(saved, service.FindLocalArt(cube, pikmin), "and found");
+    SeqEq(png, File.ReadAllBytes(saved), "with the picture in it");
+    Eq<string?>(null, service.FindLocalArt(cube, lost), "anything else isn't saved");
+}
+Directory.Delete(artDir, true);
+
 Console.WriteLine($"{passed} passed, {failed} failed");
 return failed == 0 ? 0 : 1;
+
+/// <summary>Answers web requests from memory.</summary>
+sealed class FakeWeb(Func<string, byte[]> answer) : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+        Task.FromResult(new HttpResponseMessage { Content = new ByteArrayContent(answer(request.RequestUri!.AbsoluteUri)) });
+}

@@ -23,7 +23,8 @@ public static partial class TitleCleaner
             var folder = Path.GetFileName(Path.GetDirectoryName(path) ?? "");
             if (!string.IsNullOrWhiteSpace(folder)) return folder;
         }
-        return stem;
+        // A CD is named after its first track, when that's the file that starts it.
+        return ext.Equals(".bin", StringComparison.OrdinalIgnoreCase) ? FirstTrackRegex().Replace(stem, "") : stem;
     }
 
     /// <summary>"Legend of Zelda, The - The Wind Waker (USA) [!]" -> "The Legend of Zelda - The Wind Waker".</summary>
@@ -84,6 +85,9 @@ public static partial class TitleCleaner
 
     [GeneratedRegex(@"\(([^\)]*)\)")]
     private static partial Regex ParenTagRegex();
+
+    [GeneratedRegex(@"\s*\(Track 0*1\)$", RegexOptions.IgnoreCase)]
+    private static partial Regex FirstTrackRegex();
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex SpacesRegex();

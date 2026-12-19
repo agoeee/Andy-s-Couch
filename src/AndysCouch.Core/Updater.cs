@@ -1,11 +1,13 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace AndysCouch.Core;
 
 /// <summary>The newest build published on GitHub Releases.</summary>
-public sealed record ReleaseInfo(int Build, string DownloadUrl, long Size);
+/// <param name="Sha256">The checksum GitHub lists for the exe, in hex. Null if it lists none.</param>
+public sealed record ReleaseInfo(int Build, string DownloadUrl, long Size, string? Sha256 = null);
 
 /// <summary>
 /// Checks GitHub Releases for a newer AndysCouch.exe, downloads it, and swaps it in for the running exe.
@@ -41,7 +43,10 @@ public sealed class Updater : IDisposable
             if (!string.Equals(a.GetProperty("name").GetString(), AssetName, StringComparison.OrdinalIgnoreCase)) continue;
             var url = a.GetProperty("browser_download_url").GetString();
             long size = a.TryGetProperty("size", out var s) ? s.GetInt64() : 0;
-            if (!string.IsNullOrEmpty(url)) return new ReleaseInfo(build.Value, url, size);
+            const string prefix = "sha256:";
+            var digest = a.TryGetProperty("digest", out var d) ? d.GetString() : null;
+            var sha256 = digest is not null && digest.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ? digest[prefix.Length..] : null;
+            if (!string.IsNullOrEmpty(url)) return new ReleaseInfo(build.Value, url, size, sha256);
         }
         return null;
     }
@@ -55,10 +60,15 @@ public sealed class Updater : IDisposable
         return ParseLatest(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
     }
 
-    /// <summary>Downloads the new exe next to the current one (so the swap is a quick rename). Reports 0-100.</summary>
+    /// <summary>
+    /// Downloads the new exe next to the current one (so the swap is a quick rename). Reports 0-100.
+    /// The file is only kept if it matches the checksum GitHub lists for it.
+    /// </summary>
     public async Task<string> DownloadAsync(ReleaseInfo release, string currentExe, IProgress<int>? progress, CancellationToken ct = default)
     {
+        if (string.IsNullOrEmpty(release.Sha256)) throw new InvalidDataException("GitHub lists no checksum for this release, so it can't be checked.");
         var dest = currentExe + ".download";
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         using var resp = await _http.GetAsync(release.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
         long total = resp.Content.Headers.ContentLength ?? release.Size;
@@ -72,6 +82,7 @@ public sealed class Updater : IDisposable
             while ((read = await src.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
             {
                 await dst.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                hash.AppendData(buffer, 0, read);
                 done += read;
                 if (total > 0)
                 {
@@ -81,10 +92,11 @@ public sealed class Updater : IDisposable
             }
         }
 
-        if (!LooksLikeExe(dest))
+        bool matches = Convert.ToHexString(hash.GetHashAndReset()).Equals(release.Sha256, StringComparison.OrdinalIgnoreCase);
+        if (!matches || !LooksLikeExe(dest))
         {
             File.Delete(dest);
-            throw new InvalidDataException("The download wasn't a valid program.");
+            throw new InvalidDataException(matches ? "The download wasn't a valid program." : "The download doesn't match the release on GitHub. Try again.");
         }
         return dest;
     }
