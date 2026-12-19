@@ -52,6 +52,20 @@ Works with controllers over **Bluetooth or USB**: Xbox, PlayStation (DualShock 4
 | LB / RB | L1 / R1 | L / R | Page Up / Page Down | Jump to the previous or next letter (games and All apps) |
 | Start | Options | + | S | Settings |
 
+### TV remote
+
+A remote with a USB receiver, or a Bluetooth one, works like this (Windows sees it as a keyboard):
+
+| Button | In the couch | In a pinned app |
+|---|---|---|
+| Arrows | Move | Move a highlight between the buttons and posters. While a video plays they go to the player, usually to skip and change the volume |
+| OK | Open | Open what's highlighted. Play or pause a video |
+| Back | Close Settings | Go back a page. If there's nothing to go back to, the hidden menu opens |
+| Home | Close Settings | Back to the couch. The app keeps running |
+| Menu | Settings | The hidden menu, where you can close the app |
+
+Using the mouse (or the remote's pointer) hides the highlight; the next arrow brings it back. If it gets in the way of an app, turn off **Remote arrows move a highlight in apps** in Settings. Apple Music handles the arrows itself.
+
 ### Inside an app or game
 
 Opening a tile brings the app up borderless and full screen, covering the taskbar (turn this off with **Full screen for apps** in Settings). Games use their emulator's own full screen setting. If it's already running, its existing window comes to the front instead of a second copy. That goes for games too: you can leave one, watch something, and carry on where you were. Opening a *different* game closes the one that's running. Andy's Couch minimizes itself.

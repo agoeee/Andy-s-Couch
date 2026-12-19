@@ -11,6 +11,8 @@ public sealed class LaunchSession
 {
     public required string Title { get; init; }
     public required bool IsGame { get; init; }
+    /// <summary>A pinned streaming app, where a remote's arrow keys move a highlight.</summary>
+    public bool ForTv { get; set; }
     /// <summary>How to find this app's window; null when Windows gives no way to identify it.</summary>
     public WindowTarget? Target { get; init; }
     /// <summary>Set for games so launching the same game again reuses the running emulator.</summary>

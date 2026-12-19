@@ -23,6 +23,8 @@ public sealed class AppConfig
     public bool CheckForUpdatesOnStart { get; set; } = true;
     /// <summary>Silence apps and games that are open but not in front.</summary>
     public bool MuteHiddenApps { get; set; } = true;
+    /// <summary>Let a TV remote's arrow keys move a highlight in the pinned apps, which are made for a mouse.</summary>
+    public bool ArrowsInApps { get; set; } = true;
 
     const int CurrentPinnedAppsVersion = 3;
     const int CurrentGamesVersion = 2;

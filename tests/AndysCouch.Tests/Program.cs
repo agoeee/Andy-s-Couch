@@ -529,6 +529,42 @@ try { Updater.Swap(exe, Path.Combine(upd, "missing.download")); } catch (FileNot
 Eq("current", File.ReadAllText(exe), "failed swap restores original");
 Directory.Delete(upd, true);
 
+// ---------- SpatialNav ----------
+var screen = new ScreenRect(0, 0, 1920, 1080);
+ScreenRect At(double x, double y, double w, double h) => new(x, y, x + w, y + h);
+// Netflix's "Who's watching?": four profiles side by side, with a small "kids" button in the corner.
+var profiles = new[] { At(640, 500, 130, 180), At(808, 500, 130, 180), At(976, 500, 130, 180), At(1144, 500, 130, 180), At(1790, 1015, 70, 35) };
+Eq(0, SpatialNav.First(profiles, screen), "starts at the first profile");
+Eq(1, SpatialNav.Next(profiles, profiles[0], NavDirection.Right), "right to the next profile");
+Eq(3, SpatialNav.Next(profiles, profiles[2], NavDirection.Right), "and the last");
+Eq(-1, SpatialNav.Next(profiles, profiles[3], NavDirection.Right), "right doesn't leave the row");
+Eq(2, SpatialNav.Next(profiles, profiles[3], NavDirection.Left), "left");
+Eq(4, SpatialNav.Next(profiles, profiles[3], NavDirection.Down), "down reaches the corner");
+// A home page: menu bar, a big button, then two rows of posters that don't line up.
+var page = new[]
+{
+    At(640, 15, 80, 30), At(740, 15, 80, 30), At(1840, 15, 40, 30), // 0-2 menu
+    At(70, 690, 110, 45), At(195, 690, 45, 45),                     // 3-4 buttons
+    At(70, 780, 340, 100), At(430, 780, 340, 100), At(790, 780, 340, 100), // 5-7 row
+    At(70, 920, 200, 120), At(290, 920, 200, 120), At(510, 920, 200, 120), // 8-10 row
+    At(80, 800, 60, 60), // 11, a link inside poster 5
+};
+Eq(3, SpatialNav.First(page, screen), "starts below the menu bar");
+Eq(4, SpatialNav.Next(page, page[3], NavDirection.Right), "next button");
+Eq(5, SpatialNav.Next(page, page[3], NavDirection.Down), "down to the posters");
+Eq(6, SpatialNav.Next(page, page[5], NavDirection.Right), "past the link inside the poster");
+Eq(10, SpatialNav.Next(page, page[6], NavDirection.Down), "the closest poster in the next row");
+Eq(4, SpatialNav.Next(page, page[5], NavDirection.Up), "up to the closest button");
+Eq(0, SpatialNav.Next(page, page[3], NavDirection.Up), "and to the menu");
+Eq(-1, SpatialNav.Next(page, page[8], NavDirection.Down), "nothing below");
+Eq(0, SpatialNav.First(page[..3], screen), "only a menu bar");
+Eq(-1, SpatialNav.First([], screen), "nothing at all");
+// What counts as something to choose.
+Eq(true, SpatialNav.IsTarget(page[5], screen), "poster");
+Eq(false, SpatialNav.IsTarget(screen, screen), "not the whole page");
+Eq(false, SpatialNav.IsTarget(At(10, 10, 1, 1), screen), "not a hidden skip link");
+Eq(false, SpatialNav.IsTarget(At(1900, 500, 340, 190), screen), "not mostly off screen");
+
 // ---------- BoxArtService ----------
 // Some covers in the collection are links: the download is the other file's name instead of a picture.
 var artDir = Path.Combine(Path.GetTempPath(), "couchart_" + Guid.NewGuid().ToString("N"));

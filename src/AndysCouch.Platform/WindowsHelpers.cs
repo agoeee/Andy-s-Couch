@@ -34,11 +34,14 @@ public static class GlobalHotkey
 {
     public const int WM_HOTKEY = 0x0312;
     const uint MOD_ALT = 0x1, MOD_CONTROL = 0x2, MOD_NOREPEAT = 0x4000;
-    const uint VK_HOME = 0x24;
+    const uint VK_HOME = 0x24, VK_BROWSER_HOME = 0xAC;
 
     /// <summary>Registers Ctrl+Alt+Home for the window. Returns false if another app already owns it.</summary>
     public static bool RegisterHome(IntPtr hwnd, int id) =>
         Native.RegisterHotKey(hwnd, id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_HOME);
+
+    /// <summary>The Home button on TV remotes and some keyboards, which otherwise opens a browser.</summary>
+    public static bool RegisterRemoteHome(IntPtr hwnd, int id) => Native.RegisterHotKey(hwnd, id, MOD_NOREPEAT, VK_BROWSER_HOME);
 
     public static void Unregister(IntPtr hwnd, int id) => Native.UnregisterHotKey(hwnd, id);
 }
