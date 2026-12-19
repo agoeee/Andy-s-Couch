@@ -271,5 +271,38 @@ SeqEq(new[] { PadAction.Home }, rep2.Update(new PadState() with { Guide = true }
 SeqEq(Array.Empty<PadAction>(), rep2.Update(new PadState() with { Guide = true }, T(100)), "guide once");
 Eq(new PadState() with { A = true, Up = true }, (new PadState() with { A = true }).Or(new PadState() with { Up = true }), "or");
 
+// ---------- Updater ----------
+Eq<int?>(12, Updater.ParseBuild("build-12"), "parse build tag");
+Eq<int?>(null, Updater.ParseBuild("v1.2"), "other tag");
+Eq<int?>(null, Updater.ParseBuild(null), "no tag");
+const string releaseJson = """
+{ "tag_name": "build-7", "assets": [
+  { "name": "notes.txt", "browser_download_url": "https://x/notes.txt", "size": 10 },
+  { "name": "AndysCouch.exe", "browser_download_url": "https://github.com/agoeee/Andy-s-Couch/releases/download/build-7/AndysCouch.exe", "size": 70000000 } ] }
+""";
+var rel = Updater.ParseLatest(releaseJson);
+Eq(7, rel?.Build, "release build");
+Eq("https://github.com/agoeee/Andy-s-Couch/releases/download/build-7/AndysCouch.exe", rel?.DownloadUrl, "release url");
+Eq(true, Updater.ParseLatest("""{ "tag_name": "build-3", "assets": [] }""") is null, "release without exe");
+
+var upd = Path.Combine(Path.GetTempPath(), "couchupd_" + Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(upd);
+var exe = Path.Combine(upd, "AndysCouch.exe");
+File.WriteAllText(exe, "old version");
+var fake = new byte[1_200_000]; fake[0] = (byte)'M'; fake[1] = (byte)'Z';
+File.WriteAllBytes(exe + ".download", fake);
+Eq(true, Updater.LooksLikeExe(exe + ".download"), "valid exe");
+Eq(false, Updater.LooksLikeExe(exe), "too small / not MZ");
+Updater.Swap(exe, exe + ".download");
+Eq(1_200_000L, new FileInfo(exe).Length, "new exe in place");
+Eq("old version", File.ReadAllText(exe + ".old"), "old kept as .old");
+Updater.CleanupAsync(exe).GetAwaiter().GetResult();
+Eq(false, File.Exists(exe + ".old"), "cleanup removes .old");
+// A failed swap puts the original back.
+File.WriteAllText(exe, "current");
+try { Updater.Swap(exe, Path.Combine(upd, "missing.download")); } catch (FileNotFoundException) { }
+Eq("current", File.ReadAllText(exe), "failed swap restores original");
+Directory.Delete(upd, true);
+
 Console.WriteLine($"{passed} passed, {failed} failed");
 return failed == 0 ? 0 : 1;

@@ -84,6 +84,11 @@ When you quit an app or game normally, Andy's Couch comes back to the front by i
 - Dreamcast `.gdi` games use the name of the folder they're in, since the file is usually called `disc.gdi`.
 - You can drop your own cover next to a game: `Mario Kart Wii.png` beside `Mario Kart Wii.rvz`.
 
+## Updates
+
+Settings → **Check for updates** looks for a newer build on this repo's [Releases](https://github.com/agoeee/Andy-s-Couch/releases). If there is one, select it again to download it. Andy's Couch swaps it in and restarts itself. Updates installed this way don't trigger the SmartScreen warning, because the file never passes through a browser. The couch also checks quietly each time it starts (you can turn that off). The repo must stay public for this to work.
+
+
 ## Settings file
 
 Everything is saved in `%AppData%\AndysCouch\config.json`. It's safe to edit by hand while the couch is closed. For example, you can:

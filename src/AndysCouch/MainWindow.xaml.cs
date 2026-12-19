@@ -33,6 +33,8 @@ public partial class MainWindow : Window
     List<RowVm> _rows = new();
     TileVm? _focused;
     LaunchSession? _session;
+    readonly Updater _updater = new();
+    ReleaseInfo? _pendingUpdate;
     OverlayWindow? _overlay;
     readonly DispatcherTimer _watch = new() { Interval = TimeSpan.FromMilliseconds(150) };
     readonly DispatcherTimer _openApps = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -110,6 +112,7 @@ public partial class MainWindow : Window
         _cursorTimer.Start();
 
         await LoadContentAsync();
+        _ = CheckForUpdatesQuietlyAsync();
     }
 
     void Window_Closed(object? sender, EventArgs e)
@@ -123,6 +126,7 @@ public partial class MainWindow : Window
         _gamepad?.Dispose();
         _rawPads?.Dispose();
         _boxArt.Dispose();
+        _updater.Dispose();
         Mouse.OverrideCursor = null;
     }
 
@@ -967,8 +971,106 @@ public partial class MainWindow : Window
             _config.AutoHideTaskbar = v;
         }));
 
+        SettingsItem? updateItem = null;
+        updateItem = new SettingsItem { Label = "Check for updates", Invoke = () => CheckForUpdatesAsync(updateItem!) };
+        updateItem.Value = _pendingUpdate is { } pending && pending.Build > CurrentBuild
+            ? $"Build {pending.Build} is ready. Select to install"
+            : CurrentBuild > 0 ? $"You have build {CurrentBuild}" : "Development build";
+        _settings.Add(updateItem);
+        _settings.Add(Toggle("Check for updates when the couch starts", () => _config.CheckForUpdatesOnStart, v => _config.CheckForUpdatesOnStart = v));
+
         _settings.Add(new SettingsItem { Label = "Exit Andy's Couch", Invoke = () => { Close(); return Task.CompletedTask; } });
         _settings.Add(new SettingsItem { Label = "Close settings", Invoke = () => { CloseSettings(); return Task.CompletedTask; } });
+    }
+
+    // ---------------------------------------------------------------- updates
+
+    /// <summary>The build number GitHub stamped on this exe (1.0.N), or 0 for a copy built by hand.</summary>
+    static int CurrentBuild => Math.Max(0, System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.Build ?? 0);
+
+    /// <summary>On start: look for a newer version quietly, and mention it if there is one.</summary>
+    async Task CheckForUpdatesQuietlyAsync()
+    {
+        _ = Updater.CleanupAsync(Environment.ProcessPath ?? "");
+        if (!_config.CheckForUpdatesOnStart) return;
+        try
+        {
+            var latest = await _updater.GetLatestAsync(_config.UpdateRepo);
+            if (latest is not null && latest.Build > CurrentBuild)
+            {
+                _pendingUpdate = latest;
+                ShowToast($"A new version (build {latest.Build}) is ready. Open Settings → Check for updates to install it.");
+            }
+        }
+        catch (Exception ex) { App.Log(ex); } // offline: try again next start
+    }
+
+    /// <summary>
+    /// First select: check GitHub. If there's a newer build, the next select downloads it,
+    /// swaps it in for this exe and restarts the couch.
+    /// </summary>
+    async Task CheckForUpdatesAsync(SettingsItem item)
+    {
+        if (_busy) return;
+        _busy = true;
+        try
+        {
+            if (_pendingUpdate is not { } release || release.Build <= CurrentBuild)
+            {
+                item.Value = "Checking GitHub…";
+                var latest = await _updater.GetLatestAsync(_config.UpdateRepo);
+                if (latest is null)
+                {
+                    item.Value = "No releases found. Is the GitHub repo public?";
+                    return;
+                }
+                if (latest.Build <= CurrentBuild)
+                {
+                    item.Value = $"You're up to date (build {CurrentBuild})";
+                    return;
+                }
+                _pendingUpdate = latest;
+                item.Value = CurrentBuild > 0
+                    ? $"Build {latest.Build} is ready (you have {CurrentBuild}). Select to install"
+                    : $"Build {latest.Build} is ready. Select to install";
+                return;
+            }
+
+            var exe = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exe) || !exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                item.Value = "Can't update this copy. Download the exe from GitHub instead.";
+                return;
+            }
+
+            item.Value = $"Downloading build {release.Build}…";
+            var progress = new Progress<int>(p => item.Value = $"Downloading build {release.Build}… {p}%");
+            var downloaded = await _updater.DownloadAsync(release, exe, progress);
+            Updater.Swap(exe, downloaded);
+
+            item.Value = "Restarting…";
+            _store.Save(_config);
+            // The new copy waits for this one to close before it takes over.
+            Process.Start(new ProcessStartInfo(exe, "--updated") { UseShellExecute = false, WorkingDirectory = System.IO.Path.GetDirectoryName(exe) ?? "" });
+            Application.Current.Shutdown();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            item.Value = "Windows won't let the couch replace itself here. Move AndysCouch.exe to a folder like Documents.";
+        }
+        catch (System.Net.Http.HttpRequestException)
+        {
+            item.Value = "Couldn't reach GitHub. Check the internet connection.";
+        }
+        catch (Exception ex)
+        {
+            App.Log(ex);
+            item.Value = $"Update failed: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     SettingsItem Toggle(string label, Func<bool> get, Action<bool> set, bool reload = false)

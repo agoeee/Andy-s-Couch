@@ -1,3 +1,4 @@
+using System.Linq;
 using System.IO;
 using System.Threading;
 using System.Windows;
@@ -8,13 +9,24 @@ namespace AndysCouch;
 public partial class App : Application
 {
     Mutex? _singleInstance;
+    bool _ownsMutex;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
 
-        _singleInstance = new Mutex(true, "AndysCouch.SingleInstance", out bool isFirst);
-        if (!isFirst)
+        // Only one couch at a time. Right after an update the old copy is still closing, so wait for it.
+        bool afterUpdate = e.Args.Contains("--updated", StringComparer.OrdinalIgnoreCase);
+        _singleInstance = new Mutex(false, "AndysCouch.SingleInstance");
+        try
+        {
+            _ownsMutex = _singleInstance.WaitOne(afterUpdate ? TimeSpan.FromSeconds(20) : TimeSpan.Zero);
+        }
+        catch (AbandonedMutexException)
+        {
+            _ownsMutex = true; // the old copy exited without letting go
+        }
+        if (!_ownsMutex)
         {
             Shutdown();
             return;
@@ -33,6 +45,11 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        if (_ownsMutex)
+        {
+            try { _singleInstance?.ReleaseMutex(); }
+            catch (ApplicationException) { /* not held on this thread */ }
+        }
         _singleInstance?.Dispose();
         base.OnExit(e);
     }

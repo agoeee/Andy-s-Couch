@@ -13,6 +13,10 @@ public sealed class AppConfig
     public bool AutoHideTaskbar { get; set; }
     /// <summary>Open every app borderless and full screen, not just maximized. (The name is from when it covered only Store apps.)</summary>
     public bool FullScreenStoreApps { get; set; } = true;
+    /// <summary>GitHub "owner/repo" whose Releases hold new versions of AndysCouch.exe.</summary>
+    public string UpdateRepo { get; set; } = "agoeee/Andy-s-Couch";
+    /// <summary>Look for a new version each time the couch starts, and say so if there is one.</summary>
+    public bool CheckForUpdatesOnStart { get; set; } = true;
     /// <summary>Silence apps and games that are open but not in front.</summary>
     public bool MuteHiddenApps { get; set; } = true;
 
