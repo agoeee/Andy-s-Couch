@@ -116,7 +116,8 @@
                 <TextBlock Text="{Binding Title}" FontSize="22" FontWeight="SemiBold" Opacity="0.85" Margin="18,0,0,0" />
                 <!-- Only the tiles on screen (and a few to each side) are created. -->
                 <ItemsControl ItemsSource="{Binding Tiles}" ItemTemplate="{StaticResource TileTemplate}" Focusable="False"
-                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.ScrollUnit="Pixel">
+                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.ScrollUnit="Pixel"
+                              VirtualizingPanel.CacheLength="0.5" VirtualizingPanel.CacheLengthUnit="Page">
                     <ItemsControl.Template>
                         <ControlTemplate TargetType="ItemsControl">
                             <ScrollViewer x:Name="TileScroller" CanContentScroll="True" Focusable="False"
@@ -157,12 +158,8 @@
     </Window.Resources>
 
     <Grid>
-        <!-- Background: blurred art of the selected game plus a glow in the selected tile's colour. -->
-        <Image x:Name="HeroBackdrop" Stretch="UniformToFill" Opacity="0.35" IsHitTestVisible="False">
-            <Image.Effect>
-                <BlurEffect Radius="80" RenderingBias="Performance" />
-            </Image.Effect>
-        </Image>
+        <!-- Background: blurred art (made in Blurred) of the selected game plus a glow in the selected tile's colour. -->
+        <Image x:Name="HeroBackdrop" Stretch="UniformToFill" Opacity="0.35" IsHitTestVisible="False" />
         <Rectangle IsHitTestVisible="False">
             <Rectangle.Fill>
                 <RadialGradientBrush Center="0.78,0.12" GradientOrigin="0.78,0.12" RadiusX="0.7" RadiusY="0.8">

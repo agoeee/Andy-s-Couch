@@ -51,7 +51,8 @@ public partial class MainWindow : Window
     static readonly TimeSpan NewAppSettle = TimeSpan.FromSeconds(1), RunningAppSettle = TimeSpan.FromMilliseconds(250);
     /// <summary>Longer than any splash screen takes to hand over to the real window.</summary>
     static readonly TimeSpan HiddenTooLong = TimeSpan.FromSeconds(5);
-    Dictionary<string, List<RomEntry>> _romsBySystem = new();
+    ScanResult _scan = new(new(), new(), false);
+    List<AppEntry> _installed = new();
     int _loadGeneration;
     /// <summary>The first app list, started before the window exists because it's the slowest part of starting up.</summary>
     Task<List<AppEntry>>? _firstApps;
@@ -62,7 +63,9 @@ public partial class MainWindow : Window
     /// <summary>Games whose box art is in memory.</summary>
     readonly HashSet<TileVm> _withArt = new();
     readonly SemaphoreSlim _artLoads = new(4);
-    const int MaxArtInMemory = 300;
+    const int MaxArtInMemory = 150;
+    /// <summary>Notices games being added to or removed from the ROMs folder.</summary>
+    readonly FolderWatcher _gameFolders = new();
     Task _audioUpdate = Task.CompletedTask;
     IntPtr _audioFront;
     DateTime _audioAt;
@@ -119,7 +122,22 @@ public partial class MainWindow : Window
         _cursorTimer.Start();
 
         await LoadContentAsync();
+        _gameFolders.Changed += () => Dispatcher.InvokeAsync(RefreshQuietlyAsync);
+        // On the way back from an app or game, in case something was installed, or a drive can't be watched.
+        StateChanged += async (_, _) =>
+        {
+            if (WindowState == WindowState.Minimized) return;
+            await Task.Delay(2000); // let the window come up smoothly first
+            await RefreshQuietlyAsync();
+        };
         _ = CheckForUpdatesQuietlyAsync();
+    }
+
+    async Task RefreshQuietlyAsync()
+    {
+        if (WindowState == WindowState.Minimized) return; // it's done when the couch is back
+        try { await LoadContentAsync(quiet: true); }
+        catch (Exception ex) { App.Log(ex); }
     }
 
     void Window_Closed(object? sender, EventArgs e)
@@ -134,6 +152,7 @@ public partial class MainWindow : Window
         _rawPads?.Dispose();
         _boxArt.Dispose();
         _cores.Dispose();
+        _gameFolders.Dispose();
         _updater.Dispose();
         Mouse.OverrideCursor = null;
     }
@@ -161,10 +180,12 @@ public partial class MainWindow : Window
 
     // ---------------------------------------------------------------- building the home screen
 
-    async Task LoadContentAsync()
+    /// <summary>Looks up the apps and games and shows them. Quiet: only if something has changed, without starting over.</summary>
+    async Task LoadContentAsync(bool quiet = false)
     {
+        if (quiet && LoadingText.Visibility == Visibility.Visible) return; // already busy with that
         int generation = ++_loadGeneration;
-        LoadingText.Visibility = Visibility.Visible;
+        if (!quiet) LoadingText.Visibility = Visibility.Visible;
 
         if (_config.FindEmulator("retroarch") is { ExePath: "" } retroArch && Launcher.FindRetroArch() is { } found)
         {
@@ -174,13 +195,44 @@ public partial class MainWindow : Window
 
         var appsTask = _firstApps ?? SafeGetAppsAsync();
         _firstApps = null;
-        var gamesTask = Task.Run(() => RomScanner.ScanAll(_config));
+        var gamesTask = Task.Run(() =>
+        {
+            _gameFolders.Watch(_config.Systems.Select(s => s.RomFolder).Append(_config.RomFolder).Where(f => f.Length > 0));
+            return RomScanner.Scan(_config);
+        });
         await Task.WhenAll(appsTask, gamesTask);
         if (generation != _loadGeneration) return;
 
+        var scan = gamesTask.Result;
+        if (scan.Unfinished) _gameFolders.LookAgainIn(TimeSpan.FromSeconds(5));
         var installed = appsTask.Result.Where(a => !AppFilter.IsJunk(a)).ToList();
-        _romsBySystem = gamesTask.Result;
+        if (quiet && installed.Count == 0) installed = _installed; // Windows couldn't say
+        var before = _scan;
+        bool same = installed.ToHashSet().SetEquals(_installed) &&
+                    _config.Systems.All(s => before.Games.TryGetValue(s.Id, out var old) && old.SequenceEqual(scan.Games[s.Id]));
+        (_scan, _installed) = (scan, installed);
+        if (!same || !quiet) await ShowRowsAsync(BuildRows());
+        LoadingText.Visibility = Visibility.Collapsed;
+        if (quiet) MentionNewGames(before, scan);
+    }
 
+    /// <summary>A short message when games were added while the couch is running.</summary>
+    void MentionNewGames(ScanResult before, ScanResult now)
+    {
+        var old = before.Games.Values.SelectMany(g => g).Select(g => g.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var added = _config.Systems.SelectMany(s => now.Games[s.Id].Select(g => (game: g, system: s.Name))).Where(x => !old.Contains(x.game.Path)).ToList();
+        var packed = now.Packed.Except(before.Packed, StringComparer.OrdinalIgnoreCase).ToList();
+        if (added.Count == 1) ShowToast($"Added {added[0].game.DisplayTitle} to {added[0].system}.");
+        else if (added.Count > 1) ShowToast($"Added {added.Count} games: {string.Join(", ", added.GroupBy(a => a.system).Select(g => $"{g.Count()} {g.Key}"))}.");
+        else if (packed.Count > 0) ShowToast(DescribePacked(packed));
+    }
+
+    static string DescribePacked(List<string> packed) => packed.Count == 1
+        ? $"{System.IO.Path.GetFileName(packed[0])} has to be unpacked before it can be played."
+        : $"{packed.Count} files have to be unpacked before they can be played, such as {System.IO.Path.GetFileName(packed[0])}.";
+
+    List<RowVm> BuildRows()
+    {
         var rows = new List<RowVm>();
 
         // Apps row: the pinned streaming apps.
@@ -188,7 +240,7 @@ public partial class MainWindow : Window
         var pinnedIds = new HashSet<string>();
         foreach (var pin in _config.PinnedApps)
         {
-            var match = AppMatcher.Resolve(pin, installed);
+            var match = AppMatcher.Resolve(pin, _installed);
             if (match is not null) pinnedIds.Add(match.Id);
             appsRow.Tiles.Add(new TileVm
             {
@@ -200,6 +252,7 @@ public partial class MainWindow : Window
                 App = match, Pin = pin,
                 // Websites have no Windows icon, so App.xaml can hold a drawing for them.
                 Icon = match is { IsWebsite: true } ? TryFindResource("Icon:" + pin.Name) as ImageSource : null,
+                PicturesNeeded = LoadAppPictures,
             });
         }
         rows.Add(appsRow);
@@ -207,27 +260,28 @@ public partial class MainWindow : Window
         // One row per game system that has games.
         foreach (var system in _config.Systems)
         {
-            if (!_romsBySystem.TryGetValue(system.Id, out var roms) || roms.Count == 0) continue;
-            var emulatorName = _config.FindEmulator(system.Emulator)?.Name ?? system.Emulator;
+            if (!_scan.Games.TryGetValue(system.Id, out var roms) || roms.Count == 0) continue;
+            var subtitle = $"{system.Name}  ·  {_config.FindEmulator(system.Emulator)?.Name ?? system.Emulator}";
             double height = system.ArtAspect > 1.2 ? 210 : 250, width = Math.Round(height * system.ArtAspect); // wide boxes as wide as the app tiles
+            var accent = ParseColor(system.Color);
             var row = new RowVm { Title = system.Name };
             foreach (var rom in roms)
                 row.Tiles.Add(new TileVm
                 {
                     Kind = TileKind.Game,
                     Title = rom.DisplayTitle,
-                    Subtitle = $"{system.Name}  ·  {emulatorName}",
+                    Subtitle = rom.Version.Length > 0 ? $"{subtitle}  ·  {rom.Version}" : subtitle,
                     Width = width, Height = height,
-                    Accent = ParseColor(system.Color),
+                    Accent = accent,
                     Rom = rom, System = system,
-                    ArtNeeded = t => _ = LoadBoxArtAsync(t, generation),
+                    PicturesNeeded = LoadBoxArt,
                 });
             rows.Add(row);
         }
 
         // The emulators themselves, for their own settings and controller setup. While there are no games, also why.
         var emulators = new RowVm { Title = "Emulators" };
-        if (_romsBySystem.Values.All(g => g.Count == 0))
+        if (_scan.Games.Values.All(g => g.Count == 0))
             emulators.Tiles.Add(new TileVm
             {
                 Kind = TileKind.Setup,
@@ -247,6 +301,7 @@ public partial class MainWindow : Window
                 Width = 220, Height = 124,
                 Accent = Color.FromRgb(0x5A, 0x60, 0x70),
                 App = new AppEntry(emu.Name, emu.ExePath),
+                PicturesNeeded = LoadAppPictures,
             });
         if (emulators.Tiles.Count > 0) rows.Add(emulators);
 
@@ -254,9 +309,9 @@ public partial class MainWindow : Window
         if (_config.ShowAllApps)
         {
             var all = new RowVm { Title = "All apps" };
-            foreach (var app in installed.Where(a => !pinnedIds.Contains(a.Id))
-                                         .GroupBy(a => a.Id).Select(g => g.First())
-                                         .OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase))
+            foreach (var app in _installed.Where(a => !pinnedIds.Contains(a.Id))
+                                          .GroupBy(a => a.Id).Select(g => g.First())
+                                          .OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase))
                 all.Tiles.Add(new TileVm
                 {
                     Kind = TileKind.App,
@@ -265,27 +320,49 @@ public partial class MainWindow : Window
                     Width = 220, Height = 124,
                     Accent = Color.FromRgb(0x5A, 0x60, 0x70),
                     App = app,
+                    PicturesNeeded = LoadAppPictures,
                 });
             if (all.Tiles.Count > 0) rows.Add(all);
         }
+        return rows;
+    }
 
+    /// <summary>
+    /// Puts new rows on screen. Tiles that were there before are kept, with their pictures, and the selection and
+    /// the place in every row stay with the tile they were on.
+    /// </summary>
+    async Task ShowRowsAsync(List<RowVm> rows)
+    {
+        var old = new Dictionary<string, TileVm>();
+        foreach (var t in _rows.SelectMany(r => r.Tiles)) old.TryAdd(t.Key, t);
+        var places = new HashSet<TileVm>();
+        for (int r = 0; r < _rows.Count; r++)
+            if (_nav.ColumnIn(r) < _rows[r].Tiles.Count) places.Add(_rows[r].Tiles[_nav.ColumnIn(r)]);
+        var selectedRow = _focused is null ? null : _rows[_focused.Row].Title;
+
+        var columns = new int[rows.Count];
         for (int r = 0; r < rows.Count; r++)
+        {
+            // If its tile is gone, a row stays at the same number.
+            int before = _rows.FindIndex(x => x.Title == rows[r].Title);
+            columns[r] = before < 0 ? 0 : _nav.ColumnIn(before);
             for (int c = 0; c < rows[r].Tiles.Count; c++)
             {
-                rows[r].Tiles[c].Row = r;
-                rows[r].Tiles[c].Col = c;
+                if (old.Remove(rows[r].Tiles[c].Key, out var kept)) rows[r].Tiles[c] = kept;
+                var tile = rows[r].Tiles[c];
+                (tile.Row, tile.Col) = (r, c);
+                if (places.Contains(tile)) columns[r] = c;
             }
+        }
+        foreach (var gone in old.Values) _withArt.Remove(gone);
+        if (_focused is not null) _focused.IsFocused = false;
 
         _rows = rows;
-        _withArt.Clear();
         _focused = null;
         RowsList.ItemsSource = rows;
-        _nav.SetRows(rows.Select(r => r.Tiles.Count).ToList());
-        LoadingText.Visibility = Visibility.Collapsed;
+        _nav.SetRows(rows.Select(r => r.Tiles.Count).ToList(), columns, Math.Max(0, rows.FindIndex(r => r.Title == selectedRow)));
         await Dispatcher.InvokeAsync(ApplyFocus, DispatcherPriority.Loaded);
         _ = UpdateOpenNotesAsync();
-
-        await LoadImagesAsync(rows, generation);
     }
 
     bool HasRomFolder => _config.RomFolder.Length > 0 || _config.Systems.Any(s => s.RomFolder.Length > 0);
@@ -322,89 +399,68 @@ public partial class MainWindow : Window
         }
     }
 
-    async Task LoadImagesAsync(List<RowVm> rows, int generation)
+    /// <summary>The tile's app icon, or for Store apps their own wide banner and tile colour, like Android TV banners.</summary>
+    async void LoadAppPictures(TileVm tile)
     {
-        var appTiles = rows.SelectMany(r => r.Tiles).Where(t => t.App is not null).ToList(); // pinned apps first
-        var cancel = new CancellationTokenSource(); // not disposed: callbacks may still use it after this returns
-
-        // Each picture goes on its tile as soon as it's ready, instead of waiting for the slowest one.
-        void Show(TileVm tile, Action<TileVm> apply) => Dispatcher.InvokeAsync(() =>
-        {
-            if (generation != _loadGeneration) { cancel.Cancel(); return; }
-            apply(tile);
-            if (tile == _focused) UpdateHero(tile);
-        }, DispatcherPriority.Background);
-
+        if (tile.App is not { } app) return;
         try
         {
-            await Task.WhenAll(LoadIconsAsync(), LoadStoreArtAsync());
+            var (color, banner, square) = await Task.Run(() => LoadStoreArt(app));
+            if (color is not null) tile.SetFill(ParseColor(color));
+            if (banner is not null) tile.Banner = banner;
+            else if (!app.IsWebsite)
+            {
+                // Tiles in the All apps row are smaller, so they need far fewer pixels.
+                var px = await AppsFolder.GetIconAsync(app.Id, tile.Kind == TileKind.PinnedApp ? 256 : 128);
+                var icon = px is null ? square : BitmapSource.Create(px.Width, px.Height, 96, 96, PixelFormats.Pbgra32, null, px.Pixels, px.Stride);
+                if (icon is { CanFreeze: true }) icon.Freeze();
+                if (icon is not null) tile.Icon = icon;
+            }
+            if (tile == _focused) UpdateHero(tile);
         }
-        catch (OperationCanceledException) { return; }
         catch (Exception ex) { App.Log(ex); }
+    }
 
-        // App icons from Windows. Tiles in the All apps row are smaller, so they need far fewer pixels.
-        Task LoadIconsAsync()
-        {
-            var byId = appTiles.Where(t => !t.App!.IsWebsite).ToLookup(t => t.App!.Id);
-            return AppsFolder.LoadIconsAsync(
-                byId.Select(g => (g.Key, g.Any(t => t.Kind == TileKind.PinnedApp) ? 256 : 128)),
-                (id, px) =>
-                {
-                    var bmp = BitmapSource.Create(px.Width, px.Height, 96, 96, PixelFormats.Pbgra32, null, px.Pixels, px.Stride);
-                    bmp.Freeze();
-                    foreach (var t in byId[id]) Show(t, x => x.Icon = bmp);
-                }, cancel.Token);
-        }
-
-        // Store apps: their own wide tile banner and tile colour, like Android TV banners.
-        Task LoadStoreArtAsync() => ForEachAsync(appTiles.Where(t => t.App!.IsStoreApp), t =>
-        {
-            var art = StoreTiles.TryGet(t.App!.Id);
-            if (art is null) return;
-            Color? color = art.BackgroundColor is null ? null : ParseColor(art.BackgroundColor);
-            var banner = art.WideLogoPath is null ? null : LoadImageFile(art.WideLogoPath, 300);
-            var square = banner is not null || art.SquareLogoPath is null ? null : LoadImageFile(art.SquareLogoPath, 256);
-            Show(t, x =>
-            {
-                if (color is not null) x.SetFill(color.Value);
-                if (banner is not null) x.Banner = banner;
-                else x.Icon ??= square; // the Windows icon replaces this if there is one
-            });
-        });
-
-        Task ForEachAsync(IEnumerable<TileVm> items, Action<TileVm> load) => Task.Run(() =>
-            Parallel.ForEach(items, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = cancel.Token }, t =>
-            {
-                try { load(t); }
-                catch (Exception ex) { App.Log(ex); }
-            }));
+    static (string? color, BitmapSource? banner, BitmapSource? square) LoadStoreArt(AppEntry app)
+    {
+        if (!app.IsStoreApp || StoreTiles.TryGet(app.Id) is not { } art) return default;
+        var banner = art.WideLogoPath is null ? null : LoadImageFile(art.WideLogoPath, 300);
+        return (art.BackgroundColor, banner, banner is not null || art.SquareLogoPath is null ? null : LoadImageFile(art.SquareLogoPath, 256));
     }
 
     /// <summary>Loads a game's box art once its tile comes on screen, and lets go of the art farthest off screen.</summary>
-    async Task LoadBoxArtAsync(TileVm tile, int generation)
+    async void LoadBoxArt(TileVm tile)
     {
-        int height = (int)Math.Min(500, 330 * VisualTreeHelper.GetDpi(this).DpiScaleY);
-        await _artLoads.WaitAsync();
-        BitmapSource? art;
         try
         {
-            if (generation != _loadGeneration) return;
-            art = await Task.Run(() => _boxArt.FindLocalArt(tile.System!, tile.Rom!) is { } path ? LoadImageFile(path, height) : null);
-        }
-        catch (Exception ex) { App.Log(ex); return; }
-        finally { _artLoads.Release(); }
-        if (art is null || generation != _loadGeneration) return;
+            int height = (int)Math.Min(500, 330 * VisualTreeHelper.GetDpi(this).DpiScaleY);
+            BitmapSource? art;
+            await _artLoads.WaitAsync();
+            try
+            {
+                // Scrolling fast passes many tiles that are gone again before their turn comes.
+                if (!IsNear(tile)) { tile.SkipPictures(); return; }
+                art = await Task.Run(() => _boxArt.FindLocalArt(tile.System!, tile.Rom!) is { } path ? LoadImageFile(path, height) : null);
+            }
+            finally { _artLoads.Release(); }
+            if (art is null || !IsCurrent(tile)) return;
 
-        tile.Art = art;
-        if (tile == _focused) UpdateHero(tile);
-        _withArt.Add(tile);
-        if (_withArt.Count <= MaxArtInMemory) return;
-        int Distance(TileVm t) => Math.Abs(t.Col - _nav.ColumnIn(t.Row));
-        var farthest = _withArt.MaxBy(Distance)!;
-        if (Distance(farthest) < 60) return; // it may still be on a very wide screen, and would come straight back
-        _withArt.Remove(farthest);
-        farthest.ResetArt();
+            tile.Art = art;
+            if (tile == _focused) UpdateHero(tile);
+            _withArt.Add(tile);
+            if (_withArt.Count <= MaxArtInMemory) return;
+            var farthest = _withArt.MaxBy(Distance)!;
+            if (IsNear(farthest)) return; // it may still be on a very wide screen, and would come straight back
+            _withArt.Remove(farthest);
+            farthest.ResetArt();
+        }
+        catch (Exception ex) { App.Log(ex); }
     }
+
+    bool IsCurrent(TileVm t) => t.Row < _rows.Count && t.Col < _rows[t.Row].Tiles.Count && _rows[t.Row].Tiles[t.Col] == t;
+    /// <summary>How far a tile is from where its row is scrolled to, in tiles.</summary>
+    int Distance(TileVm t) => Math.Abs(t.Col - _nav.ColumnIn(t.Row));
+    bool IsNear(TileVm t) => Distance(t) < 40;
 
     static BitmapSource? LoadImageFile(string path, int decodeHeight)
     {
@@ -454,9 +510,44 @@ public partial class MainWindow : Window
             ? "L1 / R1  Jump to another letter"
             : "In an app: mouse to the top, press PS / Home, or hold View + Start for the menu");
         HeroArt.Source = tile.Art;
-        HeroBackdrop.Source = tile.Art ?? tile.Banner ?? tile.Icon;
+        HeroBackdrop.Source = Blurred(tile.Art ?? tile.Banner ?? tile.Icon);
         var c = tile.Accent;
         GlowStop.Color = Color.FromArgb(0x60, c.R, c.G, c.B);
+    }
+
+    /// <summary>
+    /// A tiny, blurred copy for behind everything. Stretched over the screen it looks the same as blurring the real
+    /// picture, which the graphics chip would have to do again for every frame of every animation.
+    /// </summary>
+    static BitmapSource? Blurred(ImageSource? picture)
+    {
+        if (picture is not BitmapSource { PixelWidth: > 0 } full) return null;
+        const int size = 48;
+        double scale = (double)size / full.PixelWidth;
+        var small = new FormatConvertedBitmap(new TransformedBitmap(full, new ScaleTransform(scale, scale)), PixelFormats.Pbgra32, null, 0);
+        int w = small.PixelWidth, h = small.PixelHeight;
+        var px = new byte[w * h * 4];
+        small.CopyPixels(px, w * 4, 0);
+        for (int pass = 0; pass < 3; pass++) // three passes look like a soft lens blur
+            px = BoxBlur(BoxBlur(px, w, h, 1, w), h, w, w, 1);
+        var result = BitmapSource.Create(w, h, 96, 96, PixelFormats.Pbgra32, null, px, w * 4);
+        result.Freeze();
+        return result;
+
+        // Averages every pixel with two on each side along a line. The steps are from pixel to pixel and from line to line.
+        static byte[] BoxBlur(byte[] from, int length, int lines, int step, int lineStep)
+        {
+            var to = new byte[from.Length];
+            for (int line = 0; line < lines; line++)
+                for (int i = 0; i < length; i++)
+                    for (int c = 0; c < 4; c++)
+                    {
+                        int sum = 0;
+                        for (int k = -2; k <= 2; k++) sum += from[(line * lineStep + Math.Clamp(i + k, 0, length - 1) * step) * 4 + c];
+                        to[(line * lineStep + i * step) * 4 + c] = (byte)(sum / 5);
+                    }
+            return to;
+        }
     }
 
     /// <summary>Keeps the selected row at the top of the list and the selected tile on screen.</summary>
@@ -1281,7 +1372,7 @@ public partial class MainWindow : Window
         }
     }
 
-    Task PickExeAsync(EmulatorConfig emu)
+    async Task PickExeAsync(EmulatorConfig emu)
     {
         var dlg = new OpenFileDialog
         {
@@ -1298,8 +1389,8 @@ public partial class MainWindow : Window
             _store.Save(_config);
             RefreshSettingsValues();
             ShowToast($"{emu.Name} is set.");
+            await ShowRowsAsync(BuildRows()); // it has a tile now
         }
-        return Task.CompletedTask;
     }
 
     async Task PickFolderAsync(string title, string current, Action<string> set)
@@ -1320,13 +1411,11 @@ public partial class MainWindow : Window
     /// <summary>Reloads the home screen and says how many games there are for each system.</summary>
     async Task<string> RescanAsync()
     {
-        var loading = LoadContentAsync();
-        int generation = _loadGeneration;
-        while (!loading.IsCompleted && LoadingText.Visibility == Visibility.Visible) await Task.Delay(50); // box art can finish later
-        if (generation != _loadGeneration) return "Looking for games…";
-        var found = _config.Systems.Select(s => (s.Name, _romsBySystem.GetValueOrDefault(s.Id)?.Count ?? 0)).Where(x => x.Item2 > 0)
+        await LoadContentAsync();
+        var found = _config.Systems.Select(s => (s.Name, _scan.Games.GetValueOrDefault(s.Id)?.Count ?? 0)).Where(x => x.Item2 > 0)
             .Select(x => $"{x.Item2} {x.Name}").ToList();
-        return found.Count == 0 ? "No games found in your ROMs folder." : $"Games found: {string.Join(", ", found)}.";
+        var message = found.Count == 0 ? "No games found in your ROMs folder." : $"Games found: {string.Join(", ", found)}.";
+        return _scan.Packed.Count == 0 ? message : $"{message} {DescribePacked(_scan.Packed)}";
     }
 
     bool? ShowDialogSafely(Func<bool?> show)
@@ -1360,7 +1449,7 @@ public partial class MainWindow : Window
         {
             foreach (var system in _config.Systems)
             {
-                if (!_romsBySystem.TryGetValue(system.Id, out var roms) || roms.Count == 0) continue;
+                if (!_scan.Games.TryGetValue(system.Id, out var roms) || roms.Count == 0) continue;
                 item.Value = $"{system.Name}: looking up names…";
                 var progress = new Progress<(int done, int total)>(p => item.Value = $"{system.Name}: {p.done} of {p.total}");
                 total += await _boxArt.DownloadMissingAsync(system, roms, progress, CancellationToken.None);

@@ -1,38 +1,80 @@
+using System.IO.Compression;
+
 namespace AndysCouch.Core;
 
-public sealed record RomEntry(string Path, string SourceName, string DisplayTitle);
+/// <param name="Version">What tells it apart from other versions of the same game, such as "USA, Beta". Empty if it's the only one.</param>
+public sealed record RomEntry(string Path, string SourceName, string DisplayTitle, string Version = "");
+
+/// <param name="Games">The games for every system, by system ID, sorted by title.</param>
+/// <param name="Packed">Archives that have to be unpacked before their game can be played.</param>
+/// <param name="Unfinished">Some files are still being copied or downloaded, so it's worth looking again soon.</param>
+public sealed record ScanResult(Dictionary<string, List<RomEntry>> Games, List<string> Packed, bool Unfinished);
 
 public static class RomScanner
 {
     /// <summary>
-    /// Finds the games for every system, by system ID, sorted by title. Everything in the shared ROMs folder goes to
-    /// the system it's for, judged by what's in the file. A system can also have a folder of its own.
+    /// Finds the games for every system. Everything in the shared ROMs folder goes to the system it's for, judged
+    /// by what's in the file. A system can also have a folder of its own.
     /// </summary>
-    public static Dictionary<string, List<RomEntry>> ScanAll(AppConfig config)
+    public static ScanResult Scan(AppConfig config)
     {
         var ownFolders = config.Systems.Select(s => s.RomFolder).Where(f => !string.IsNullOrWhiteSpace(f))
             .Select(f => Path.TrimEndingDirectorySeparator(f) + Path.DirectorySeparatorChar).ToList();
+        var types = config.Systems.ToDictionary(s => s.Id, s => s.Extensions.Select(NormalizeExt).ToHashSet(StringComparer.OrdinalIgnoreCase));
         var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { DiscIdentifier.GameCube, DiscIdentifier.Wii, DiscIdentifier.Dreamcast };
-
         // Only these need a look inside. Cartridge games have file types of their own.
-        var discs = config.Systems.Where(s => known.Contains(s.Id)).SelectMany(s => s.Extensions).Select(NormalizeExt).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var extensions = config.Systems.SelectMany(s => s.Extensions).Select(NormalizeExt).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var shared = Files(config.RomFolder)
-            .Where(f => extensions.Contains(Path.GetExtension(f)))
-            .Where(f => !ownFolders.Any(o => f.StartsWith(o, StringComparison.OrdinalIgnoreCase)))
-            .Select(f => (file: f, console: discs.Contains(Path.GetExtension(f)) ? DiscIdentifier.Identify(f) : null))
-            .ToList();
+        var discs = config.Systems.Where(s => known.Contains(s.Id)).SelectMany(s => types[s.Id]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // RetroArch opens zipped games by itself; Dolphin and Redream don't.
+        var zippable = config.Systems.Where(s => s.Core.Length > 0).SelectMany(s => types[s.Id]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var all = types.Values.SelectMany(t => t).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        return config.Systems.ToDictionary(s => s.Id, s =>
+        var found = config.Systems.ToDictionary(s => s.Id, _ => new List<string>());
+        var packed = new List<string>();
+        bool unfinished = false;
+
+        foreach (var file in Files(config.RomFolder))
+            if (!ownFolders.Any(o => file.StartsWith(o, StringComparison.OrdinalIgnoreCase))) Sort(file, null);
+        foreach (var system in config.Systems)
+            foreach (var file in Files(system.RomFolder)) Sort(file, system);
+
+        return new ScanResult(config.Systems.ToDictionary(s => s.Id, s => ToEntries(found[s.Id])), packed, unfinished);
+
+        // Puts a file with the systems it's for. The owner is the system whose own folder it's in, if any.
+        void Sort(string file, GameSystem? owner)
         {
-            var exts = s.Extensions.Select(NormalizeExt).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            bool IsFor(string? console) => console is null ? !known.Contains(s.Id) : console.Equals(s.Id, StringComparison.OrdinalIgnoreCase);
+            var type = Path.GetExtension(file);
+            bool archive = !all.Contains(type) && type.ToLowerInvariant() is (".zip" or ".7z" or ".rar");
+            if (!archive && !all.Contains(type)) return;
+            try
+            {
+                if (archive)
+                {
+                    bool zip = type.Equals(".zip", StringComparison.OrdinalIgnoreCase);
+                    var inside = zip ? TypesInZip(file, all) : null;
+                    if (inside is { Count: 0 }) return; // no game
+                    if (inside is null || !zippable.Contains(inside[0])) { packed.Add(file); return; }
+                    type = inside[0];
+                }
+                else if (type.Equals(".md", StringComparison.OrdinalIgnoreCase) && IsText(file)) return;
 
-            // The user chose a system's own folder for that system, so only games clearly for another one are left out.
-            var own = Files(s.RomFolder).Where(f => exts.Contains(Path.GetExtension(f)))
-                .Where(f => !known.Contains(s.Id) || (DiscIdentifier.Identify(f) ?? s.Id).Equals(s.Id, StringComparison.OrdinalIgnoreCase));
-            return ToEntries(own.Concat(shared.Where(x => exts.Contains(Path.GetExtension(x.file)) && IsFor(x.console)).Select(x => x.file)));
-        });
+                var console = !archive && discs.Contains(type) ? DiscIdentifier.Identify(file) : null;
+                foreach (var system in owner is null ? config.Systems : [owner])
+                {
+                    if (!types[system.Id].Contains(type)) continue;
+                    if (known.Contains(system.Id))
+                    {
+                        // The user chose a system's own folder for that system, so only games clearly for another one are left out.
+                        if (!(console ?? owner?.Id ?? "").Equals(system.Id, StringComparison.OrdinalIgnoreCase)) continue;
+                    }
+                    else if (console is not null && owner is null) continue;
+                    if (!archive && system.Id.Equals("genesis", StringComparison.OrdinalIgnoreCase) &&
+                        type.Equals(".bin", StringComparison.OrdinalIgnoreCase) && !DiscIdentifier.IsGenesisCartridge(file)) continue;
+                    found[system.Id].Add(file);
+                }
+            }
+            catch (Exception ex) when (DiscIdentifier.IsInUse(ex)) { unfinished = true; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { /* unreadable: not a game */ }
+        }
     }
 
     static IEnumerable<string> Files(string? folder) =>
@@ -44,34 +86,45 @@ public static class RomScanner
                 IgnoreInaccessible = true,
                 MaxRecursionDepth = 20, // only a stop for folders that link back to themselves
                 AttributesToSkip = FileAttributes.Hidden | FileAttributes.System,
-            }).Where(f => !IsMarkdown(f));
+            });
 
-    /// <summary>".md" is a Genesis game (Mega Drive) or a text file such as README.md. Text has no zero bytes; games do.</summary>
-    static bool IsMarkdown(string path)
+    /// <summary>The file types of the games in a zip, biggest file first, so the game comes before a README.md.</summary>
+    static List<string> TypesInZip(string path, HashSet<string> types)
     {
-        if (!Path.GetExtension(path).Equals(".md", StringComparison.OrdinalIgnoreCase)) return false;
-        try
-        {
-            using var f = File.OpenRead(path);
-            var head = new byte[4096];
-            int n = f.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
-            return head.AsSpan(0, n).IndexOf((byte)0) < 0;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return true; }
+        using var zip = ZipFile.OpenRead(path);
+        return zip.Entries.Where(e => e.Length >= 8 << 10 && types.Contains(Path.GetExtension(e.Name)))
+            .OrderByDescending(e => e.Length)
+            // The only .bin files bigger than a cartridge are tracks of a CD.
+            .Select(e => Path.GetExtension(e.Name).ToLowerInvariant() is ".bin" && e.Length > 16 << 20 ? ".cue" : Path.GetExtension(e.Name)).ToList();
     }
 
-    static List<RomEntry> ToEntries(IEnumerable<string> files)
+    /// <summary>".md" is a Genesis game (Mega Drive) or a text file such as README.md. Text has no zero bytes; games do.</summary>
+    static bool IsText(string path)
+    {
+        using var f = File.OpenRead(path);
+        var head = new byte[4096];
+        int n = f.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+        return head.AsSpan(0, n).IndexOf((byte)0) < 0;
+    }
+
+    static List<RomEntry> ToEntries(List<string> files)
     {
         // A folder may hold both a .gdi and a .chd of the same game; keep one per name.
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var results = new List<RomEntry>();
         foreach (var file in files.OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
         {
             var source = TitleCleaner.SourceName(file);
-            if (seen.Add(source)) results.Add(new RomEntry(file, source, TitleCleaner.Display(source)));
+            if (names.Add(source)) results.Add(new RomEntry(file, source, TitleCleaner.Display(source)));
         }
-        results.Sort((a, b) => string.Compare(a.DisplayTitle, b.DisplayTitle, StringComparison.CurrentCultureIgnoreCase));
-        return results;
+
+        // Versions of one game get a note that tells them apart, with the one most people want first.
+        return results.GroupBy(r => r.DisplayTitle, StringComparer.CurrentCultureIgnoreCase)
+            .OrderBy(g => g.Key, StringComparer.CurrentCultureIgnoreCase)
+            .SelectMany(g => g.Count() == 1 ? g.AsEnumerable() : g
+                .Select(r => r with { Version = TitleCleaner.Version(r.SourceName) })
+                .OrderBy(r => TitleCleaner.VersionRank(r.SourceName)).ThenBy(r => r.SourceName, StringComparer.OrdinalIgnoreCase))
+            .ToList();
     }
 
     static string NormalizeExt(string e) => e.StartsWith('.') ? e : "." + e;

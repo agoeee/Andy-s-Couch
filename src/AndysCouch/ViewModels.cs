@@ -33,6 +33,8 @@ public sealed class TileVm : Observable
     public required double Width { get; init; }
     public required double Height { get; init; }
     public required Color Accent { get; init; }
+    /// <summary>What the tile is for, to recognise it when the rows are built again.</summary>
+    public string Key => $"{Kind}|{System?.Id}|{Rom?.Path ?? App?.Id}|{Title}|{Subtitle}";
     public int Row { get; set; }
     public int Col { get; set; }
 
@@ -63,7 +65,7 @@ public sealed class TileVm : Observable
     Brush? _fill;
     public Brush Fill
     {
-        get { AskForArt(); return _fill ??= DefaultFill(); }
+        get { AskForPictures(); return _fill ??= DefaultFill(); }
         private set => Set(ref _fill, value);
     }
 
@@ -75,23 +77,26 @@ public sealed class TileVm : Observable
     }
 
     /// <summary>
-    /// Called when box art is first needed, because the tile has come on screen. There can be thousands of games,
-    /// far too many to load every picture up front.
+    /// Called when the tile's pictures are first needed, because it has come on screen. There can be thousands of
+    /// tiles, far too many to load every picture up front.
     /// </summary>
-    public Action<TileVm>? ArtNeeded { get; init; }
-    bool _askedForArt;
+    public Action<TileVm>? PicturesNeeded { get; init; }
+    bool _askedForPictures;
 
-    void AskForArt()
+    void AskForPictures()
     {
-        if (_askedForArt || ArtNeeded is null) return;
-        _askedForArt = true;
-        ArtNeeded(this);
+        if (_askedForPictures || PicturesNeeded is null) return;
+        _askedForPictures = true;
+        PicturesNeeded(this);
     }
+
+    /// <summary>The tile was gone from the screen before its pictures were loaded. Asks again when it's back.</summary>
+    public void SkipPictures() => _askedForPictures = false;
 
     /// <summary>Forgets the box art, to save memory or to look for it again. It's loaded again when it's needed.</summary>
     public void ResetArt()
     {
-        _askedForArt = false;
+        _askedForPictures = false;
         _art = null;
         _fill = null;
         Raise(nameof(Fill));
@@ -101,7 +106,7 @@ public sealed class TileVm : Observable
     ImageSource? _art;
     public ImageSource? Art
     {
-        get { AskForArt(); return _art; }
+        get { AskForPictures(); return _art; }
         set
         {
             Set(ref _art, value);

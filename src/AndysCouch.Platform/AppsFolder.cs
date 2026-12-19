@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Runtime.Versioning;
 using AndysCouch.Core;
 
@@ -36,20 +35,42 @@ public static class AppsFolder
         return list;
     });
 
+    static readonly Queue<(string appId, int size, TaskCompletionSource<IconPixels?> done)> IconQueue = new();
+    static int _iconThreads;
+
     /// <summary>
-    /// Loads app icons in the order given, on a few threads, and hands each one over as soon as it's ready
-    /// (on one of those threads). Missing icons are left out.
+    /// An app's icon, or null if it has none. The Shell needs threads of its own kind for this, so a couple are
+    /// started when there are icons to load, and end when there are no more.
     /// </summary>
-    public static Task LoadIconsAsync(IEnumerable<(string appId, int size)> icons, Action<string, IconPixels> onIcon, CancellationToken ct)
+    public static Task<IconPixels?> GetIconAsync(string appId, int size)
     {
-        var queue = new ConcurrentQueue<(string appId, int size)>(icons);
-        int threads = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
-        return Task.WhenAll(Enumerable.Range(0, threads).Select(_ => RunSta(() =>
+        var done = new TaskCompletionSource<IconPixels?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (IconQueue)
         {
-            while (!ct.IsCancellationRequested && queue.TryDequeue(out var next))
-                if (TryGetIcon(next.appId, next.size) is { } icon) onIcon(next.appId, icon);
-            return true;
-        })));
+            IconQueue.Enqueue((appId, size, done));
+            if (_iconThreads < 2)
+            {
+                _iconThreads++;
+                _ = RunSta(LoadQueuedIcons);
+            }
+        }
+        return done.Task;
+    }
+
+    static bool LoadQueuedIcons()
+    {
+        while (true)
+        {
+            (string appId, int size, TaskCompletionSource<IconPixels?> done) next;
+            lock (IconQueue)
+                if (!IconQueue.TryDequeue(out next))
+                {
+                    _iconThreads--;
+                    return true;
+                }
+            try { next.done.SetResult(TryGetIcon(next.appId, next.size)); }
+            catch (Exception ex) { next.done.SetException(ex); }
+        }
     }
 
     static IconPixels? TryGetIcon(string appId, int size)

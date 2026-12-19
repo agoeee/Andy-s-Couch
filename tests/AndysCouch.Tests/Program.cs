@@ -145,7 +145,7 @@ void Rom(string name, params (int at, byte[] data)[] parts)
     f.SetLength(0x9000);
     foreach (var (at, data) in parts) { f.Position = at; f.Write(data); }
 }
-string[] Titles(AppConfig c, string id) => RomScanner.ScanAll(c)[id].Select(r => r.DisplayTitle).ToArray();
+string[] Titles(AppConfig c, string id) => RomScanner.Scan(c).Games[id].Select(r => r.DisplayTitle).ToArray();
 byte[] gcDisc = [0xC2, 0x33, 0x9F, 0x3D], wiiDisc = [0x5D, 0x1C, 0x9E, 0xA3];
 byte[] Text(string t) => System.Text.Encoding.Latin1.GetBytes(t);
 
@@ -193,6 +193,63 @@ File.WriteAllText(Path.Combine(tmp, "roms", "Sega", "README.md"), "# SEGA games\
 SeqEq(new[] { "F-Zero", "Metroid" }, Titles(sharedCfg, "snes"), "shared folder: snes");
 SeqEq(new[] { "Super Mario 64" }, Titles(sharedCfg, "n64"), "shared folder: n64");
 SeqEq(new[] { "Ristar" }, Titles(sharedCfg, "genesis"), "shared folder: genesis, without text files");
+
+// Games arriving in other shapes: .bin cartridges, zips, and files that are still being copied.
+Rom(@"Sega\Columns (World).bin", (0x100, Text("SEGA MEGA DRIVE")));
+Rom(@"Sega\Some CD (Track 1).bin", (0, Text("SEGA SEGAKATANA ")), (0x100, Text("SEGA")));
+Rom(@"GB\Tetris (World).gb");
+Rom(@"GB\Wario Land 3 (World).gbc");
+Rom(@"GB\Metroid Fusion (USA).gba");
+Rom(@"Sega\Alex Kidd (USA).sms");
+Rom(@"Sega\Shinobi (USA).gg");
+void ZipRom(string name, params (string name, int size)[] files)
+{
+    using var z = System.IO.Compression.ZipFile.Open(Path.Combine(tmp, "roms", name), System.IO.Compression.ZipArchiveMode.Create);
+    foreach (var f in files) { using var e = z.CreateEntry(f.name).Open(); e.Write(new byte[f.size]); }
+}
+ZipRom("Kirby (USA).zip", ("README.md", 9000), ("Kirby (USA).sfc", 100_000));
+ZipRom("Photos.zip", ("cat.jpg", 100_000));
+ZipRom("Luigi (USA).zip", ("Luigi (USA).rvz", 100_000));
+ZipRom("Broken.zip"); File.WriteAllText(Path.Combine(tmp, "roms", "Broken.zip"), "not a zip");
+Rom("Wii Game.7z");
+var shapes = RomScanner.Scan(sharedCfg);
+string[] In(string id) => shapes.Games[id].Select(g => g.DisplayTitle).ToArray();
+SeqEq(new[] { "Columns", "Ristar" }, In("genesis"), ".bin cartridge, but no CD track");
+SeqEq(new[] { "F-Zero", "Kirby", "Metroid" }, In("snes"), "zipped game");
+Eq(("Tetris", "Wario Land 3", "Metroid Fusion", "Alex Kidd", "Shinobi"), (In("gb").Single(), In("gbc").Single(), In("gba").Single(), In("mastersystem").Single(), In("gamegear").Single()), "handhelds and master system");
+SeqEq(new[] { "Luigi (USA).zip", "Wii Game.7z" }, shapes.Packed.Select(f => Path.GetFileName(f)).Order(), "games that need unpacking");
+Eq(false, shapes.Unfinished, "nothing in progress");
+using (var copying = new FileStream(Path.Combine(tmp, "roms", "Melee (USA).iso"), FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+{
+    var during = RomScanner.Scan(sharedCfg);
+    Eq((true, false), (during.Unfinished, during.Games["gamecube"].Any(g => g.DisplayTitle == "Melee")), "a file being written waits");
+}
+Eq(true, Titles(sharedCfg, "gamecube").Contains("Melee"), "and shows up when it's done");
+
+// Versions of the same game can be told apart, best one first.
+Rom(@"v\Contra (J).nes"); Rom(@"v\Contra (U) [a1].nes"); Rom(@"v\Contra (U) [!].nes"); Rom(@"v\Contra (U) (Prototype).nes");
+SeqEq(new[] { "USA", "USA, Prototype", "USA, a1", "Japan" }.Order(), RomScanner.Scan(sharedCfg).Games["nes"].Where(g => g.DisplayTitle == "Contra").Select(g => g.Version).Order(), "version notes");
+SeqEq(new[] { "USA", "Japan" }, RomScanner.Scan(sharedCfg).Games["nes"].Where(g => g.DisplayTitle == "Contra").Select(g => g.Version).Take(2), "best version first");
+Eq("", RomScanner.Scan(sharedCfg).Games["nes"].Single(g => g.DisplayTitle == "Mario").Version, "no note when there's one version");
+Eq("Streets of Rage", TitleCleaner.Display("Bare Knuckle - Ikari no Tetsuken ~ Streets of Rage (World) (Rev A)"), "name outside Japan");
+Eq("Sonic 3D Blast", TitleCleaner.Display("Sonic 3D Blast ~ Sonic 3D Flickies' Island (USA, Europe)"), "american name");
+
+// The folder is watched while the couch runs.
+using (var watcher = new FolderWatcher())
+{
+    int changes = 0;
+    using var signal = new SemaphoreSlim(0);
+    watcher.Changed += () => { changes++; signal.Release(); };
+    watcher.Watch(new[] { Path.Combine(tmp, "roms"), Path.Combine(tmp, "nowhere") });
+    for (int i = 0; i < 30; i++) Rom($@"new\Game {i}.nes");
+    Eq(true, signal.Wait(8000), "new games noticed");
+    Thread.Sleep(2500);
+    Eq(1, changes, "many files, one change");
+    File.Delete(Path.Combine(tmp, "roms", "new", "Game 3.nes"));
+    Eq(true, signal.Wait(8000), "removed game noticed");
+    File.Move(Path.Combine(tmp, "roms", "new", "Game 4.nes"), Path.Combine(tmp, "roms", "new", "Renamed.nes"));
+    Eq(true, signal.Wait(8000), "renamed game noticed");
+}
 Eq(true, sharedCfg.Systems.Where(x => x.Emulator == "retroarch").All(x => x.Core.Length > 0), "every retroarch system has a core");
 
 // RetroArch cores come in a zip with one file.
@@ -225,7 +282,7 @@ Eq(@"D:\ROMs\GameCube", store.Load().Systems[0].RomFolder, "round trip");
 File.WriteAllText(store.Path, "{ \"showAllApps\": false, \"systems\": [] }");
 var partial = store.Load();
 Eq(false, partial.ShowAllApps, "keeps user value");
-Eq(7, partial.Systems.Count, "fills missing systems");
+Eq(12, partial.Systems.Count, "fills missing systems");
 File.WriteAllText(store.Path, "{ \"pinnedApps\": [ { \"name\": \"Netflix\" }, { \"name\": \"Disney+\" }, { \"name\": \"Plex\" } ] }");
 var older = store.Load();
 SeqEq(new[] { "Netflix", "Disney+", "Prime Video", "Plex", "YouTube", "Fubo", "Apple Music" }, older.PinnedApps.Select(p => p.Name), "older config gains prime video");
@@ -249,7 +306,7 @@ AppConfig Migrate(string gc, string dcFolder)
 }
 var side = Migrate(@"C:\ROMS\N64", @"C:\ROMS\DreamCast\");
 Eq(@"C:\ROMS", side.RomFolder, "side by side folders share their parent");
-SeqEq(new[] { "", "", @"E:\PS2", "", "", "", "", "" }, side.Systems.Select(x => x.RomFolder), "only added systems keep their own folder");
+SeqEq(new[] { @"E:\PS2" }, side.Systems.Select(x => x.RomFolder).Where(f => f != ""), "only added systems keep their own folder");
 Eq(true, side.Systems[1].Extensions.Contains(".cue"), "older config gains .cue");
 Eq(true, side.FindEmulator("dolphin")!.Arguments.Contains("Borderless"), "dolphin starts borderless");
 Eq(true, side.FindEmulator("redream")!.Arguments.Contains("fullscreen"), "redream starts full screen");
@@ -381,6 +438,13 @@ var rep2 = new InputRepeater();
 SeqEq(new[] { PadAction.Home }, rep2.Update(new PadState() with { Guide = true }, T(0)), "guide -> home");
 SeqEq(Array.Empty<PadAction>(), rep2.Update(new PadState() with { Guide = true }, T(100)), "guide once");
 Eq(new PadState() with { A = true, Up = true }, (new PadState() with { A = true }).Or(new PadState() with { Up = true }), "or");
+
+// Rows built again keep their places.
+var nav3 = new NavModel();
+nav3.SetRows(new[] { 3, 10 }, new[] { 1, 99 }, 1);
+Eq((1, 9, 1), (nav3.Row, nav3.Col, nav3.ColumnIn(0)), "places kept, inside the row");
+nav3.SetRows(new[] { 3, 0 }, new[] { 2, 0 }, 1);
+Eq((0, 2), (nav3.Row, nav3.Col), "an empty row can't be selected");
 
 // ---------- Updater ----------
 Eq<int?>(12, Updater.ParseBuild("build-12"), "parse build tag");

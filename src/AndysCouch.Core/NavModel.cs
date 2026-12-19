@@ -33,6 +33,15 @@ public sealed class NavModel
         Col = first >= 0 ? _remembered[first] : -1;
     }
 
+    /// <summary>For when it's known where every row and the selection should be now.</summary>
+    public void SetRows(IReadOnlyList<int> lengths, IReadOnlyList<int> columns, int row)
+    {
+        _lengths = lengths.ToArray();
+        _remembered = _lengths.Select((l, i) => Math.Clamp(columns[i], 0, Math.Max(0, l - 1))).ToArray();
+        Row = row >= 0 && row < _lengths.Length && _lengths[row] > 0 ? row : Array.FindIndex(_lengths, l => l > 0);
+        Col = Row >= 0 ? _remembered[Row] : -1;
+    }
+
     public bool Move(NavDirection dir)
     {
         if (!HasSelection) return false;

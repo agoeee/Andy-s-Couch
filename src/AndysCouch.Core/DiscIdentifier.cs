@@ -14,7 +14,7 @@ public static partial class DiscIdentifier
 
     const uint GameCubeMagic = 0xC2339F3D, WiiMagic = 0x5D1C9EA3;
 
-    /// <summary>The system ID of the console a file is for, or null if it isn't a game for any of the three.</summary>
+    /// <summary>The system ID of the console a file is for, or null if it isn't a game for any of the three. Throws if it's in use (<see cref="IsInUse"/>).</summary>
     public static string? Identify(string path)
     {
         try
@@ -27,10 +27,24 @@ public static partial class DiscIdentifier
                 _ => IdentifyNintendo(path),
             };
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception ex) when (!IsInUse(ex) && ex is (IOException or UnauthorizedAccessException or ArgumentException))
         {
             return null;
         }
+    }
+
+    /// <summary>Another program has the file open, most likely because it's still being copied, downloaded or unpacked.</summary>
+    public static bool IsInUse(Exception ex) => ex is IOException && (ex.HResult & 0xFFFF) is (32 or 33);
+
+    /// <summary>
+    /// A .bin can be nearly anything, such as one track of a CD. Genesis cartridges say SEGA at 0x100, and the
+    /// biggest is a few megabytes.
+    /// </summary>
+    public static bool IsGenesisCartridge(string path)
+    {
+        using var f = File.OpenRead(path);
+        if (f.Length > 16 << 20) return false;
+        return Read(f, 0x100, 5).AsSpan().IndexOf("SEGA"u8) >= 0 && Read(f, 0, 15).AsSpan().IndexOf("SEGA SEGAKATANA"u8) < 0;
     }
 
     static string? IdentifyNintendo(string path)

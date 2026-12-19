@@ -29,7 +29,10 @@ public static partial class TitleCleaner
     /// <summary>"Legend of Zelda, The - The Wind Waker (USA) [!]" -> "The Legend of Zelda - The Wind Waker".</summary>
     public static string Display(string name)
     {
-        var s = TagRegex().Replace(name, " ");
+        // "Bare Knuckle ~ Streets of Rage (World)": one name per region. The Japanese one comes first, if there is one.
+        var names = TagRegex().Replace(name, " ").Split(" ~ ");
+        var regions = Tags(name).FirstOrDefault() ?? "";
+        var s = names.Length > 1 && (regions.StartsWith("Japan") || regions.StartsWith("World")) ? names[^1] : names[0];
         s = s.Replace('_', ' ');
         s = SpacesRegex().Replace(s, " ").Trim(' ', '-', '.');
         var m = ArticleRegex().Match(s);
@@ -51,6 +54,30 @@ public static partial class TitleCleaner
     /// <summary>The (...) tags of a No-Intro / Redump name, e.g. ["USA", "En,Ja", "Rev 2"].</summary>
     public static IReadOnlyList<string> Tags(string name) =>
         ParenTagRegex().Matches(name).Select(m => m.Groups[1].Value.Trim()).ToList();
+
+    /// <summary>What sets one version of a game apart: "Zelda (U) (V1.2) [a1]" -> "USA, V1.2, a1".</summary>
+    public static string Version(string name) => string.Join(", ", AnyTagRegex().Matches(name)
+        .Select(m => m.Groups[1].Value.Trim())
+        .Where(t => t.Length > 0 && t != "!") // [!] marks a good copy
+        .Select(t => t switch { "U" => "USA", "E" => "Europe", "J" => "Japan", "W" => "World", _ => t }));
+
+    /// <summary>Lower for the versions most people want: finished ones before betas and changed copies, then American ones.</summary>
+    public static int VersionRank(string name)
+    {
+        var tags = AnyTagRegex().Matches(name).Select(m => m.Groups[1].Value.Trim()).ToList();
+        bool Has(params string[] words) => tags.Any(t => words.Any(w => t.Contains(w, StringComparison.OrdinalIgnoreCase)));
+        int rank = tags.Count(t => t != "!");
+        if (Has("Beta", "Proto", "Demo", "Sample", "Kiosk", "Pirate", "Competition") || AltCopyRegex().IsMatch(name)) rank += 100;
+        if (!Has("USA", "World") && !tags.Contains("U") && !tags.Contains("W")) rank += 50;
+        return rank;
+    }
+
+    [GeneratedRegex(@"[\(\[]([^\)\]]*)[\)\]]")]
+    private static partial Regex AnyTagRegex();
+
+    /// <summary>The marks for copies that are changed or bad, such as [a1], [b2] or [h1C].</summary>
+    [GeneratedRegex(@"\[[abhopft]\d*\w?\]", RegexOptions.IgnoreCase)]
+    private static partial Regex AltCopyRegex();
 
     [GeneratedRegex(@"\s*[\(\[][^\)\]]*[\)\]]")]
     private static partial Regex TagRegex();

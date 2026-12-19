@@ -25,7 +25,7 @@ public sealed class AppConfig
     public bool MuteHiddenApps { get; set; } = true;
 
     const int CurrentPinnedAppsVersion = 3;
-    const int CurrentGamesVersion = 1;
+    const int CurrentGamesVersion = 2;
 
     /// <summary>Pins that joined the defaults after the first release: since which version, and which pin they go after.</summary>
     static readonly (int version, string name, string after)[] LaterPins =
@@ -91,7 +91,7 @@ public sealed class AppConfig
             new GameSystem
             {
                 Id = "genesis", Name = "Genesis", Emulator = "retroarch", Core = "genesis_plus_gx",
-                Extensions = { ".md", ".gen", ".smd" },
+                Extensions = { ".md", ".gen", ".smd", ".bin" },
                 LibretroRepo = "Sega_-_Mega_Drive_-_Genesis", ArtAspect = 0.71, Color = "#3C5A8C",
             },
             new GameSystem
@@ -99,6 +99,36 @@ public sealed class AppConfig
                 Id = "n64", Name = "Nintendo 64", Emulator = "retroarch", Core = "mupen64plus_next",
                 Extensions = { ".z64", ".n64", ".v64" },
                 LibretroRepo = "Nintendo_-_Nintendo_64", ArtAspect = 1.37, Color = "#2E8B57",
+            },
+            new GameSystem
+            {
+                Id = "gb", Name = "Game Boy", Emulator = "retroarch", Core = "gambatte",
+                Extensions = { ".gb" },
+                LibretroRepo = "Nintendo_-_Game_Boy", ArtAspect = 1.0, Color = "#8A9A3B",
+            },
+            new GameSystem
+            {
+                Id = "gbc", Name = "Game Boy Color", Emulator = "retroarch", Core = "gambatte",
+                Extensions = { ".gbc" },
+                LibretroRepo = "Nintendo_-_Game_Boy_Color", ArtAspect = 1.0, Color = "#B0388F",
+            },
+            new GameSystem
+            {
+                Id = "gba", Name = "Game Boy Advance", Emulator = "retroarch", Core = "mgba",
+                Extensions = { ".gba" },
+                LibretroRepo = "Nintendo_-_Game_Boy_Advance", ArtAspect = 1.0, Color = "#4B3F9E",
+            },
+            new GameSystem
+            {
+                Id = "mastersystem", Name = "Master System", Emulator = "retroarch", Core = "genesis_plus_gx",
+                Extensions = { ".sms" },
+                LibretroRepo = "Sega_-_Master_System_-_Mark_III", ArtAspect = 0.71, Color = "#B23A48",
+            },
+            new GameSystem
+            {
+                Id = "gamegear", Name = "Game Gear", Emulator = "retroarch", Core = "genesis_plus_gx",
+                Extensions = { ".gg" },
+                LibretroRepo = "Sega_-_Game_Gear", ArtAspect = 0.71, Color = "#2F7F8F",
             },
         },
     };
@@ -129,6 +159,11 @@ public sealed class AppConfig
         foreach (var s in Systems) { s.Extensions ??= new(); s.RomFolder ??= ""; s.Core ??= ""; }
         RomFolder ??= "";
         if (GamesVersion < 1) ShareOneRomFolder(d);
+        if (GamesVersion < 2)
+        {
+            var genesis = Systems.First(s => string.Equals(s.Id, "genesis", StringComparison.OrdinalIgnoreCase));
+            if (!genesis.Extensions.Contains(".bin", StringComparer.OrdinalIgnoreCase)) genesis.Extensions.Add(".bin");
+        }
         GamesVersion = CurrentGamesVersion;
     }
 
