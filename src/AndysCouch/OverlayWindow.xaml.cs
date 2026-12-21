@@ -44,9 +44,12 @@ public partial class OverlayWindow : Window
     void Window_SourceInitialized(object? sender, EventArgs e) =>
         AppWindows.MakeNoActivate(new WindowInteropHelper(this).Handle);
 
+    bool _forGame;
+
     /// <summary>Shows the menu for the running app. sticky = opened deliberately (controller or hotkey).</summary>
     public void ShowFor(string title, bool isGame, bool sticky)
     {
+        _forGame = isGame; // the controller belongs to the game, so the menu takes keys, a remote or the mouse
         if (IsOpen)
         {
             // Already showing: a deliberate open upgrades a mouse peek to sticky.
@@ -111,7 +114,7 @@ public partial class OverlayWindow : Window
     }
 
     void UpdateHint() =>
-        HintText.Text = Sticky ? "A  Select      B  Hide" : "Click an option, or move away to hide";
+        HintText.Text = Sticky ? (_forGame ? "Enter  Select      Esc  Hide" : "A  Select      B  Hide") : "Click an option, or move away to hide";
 
     void Select(int index)
     {
