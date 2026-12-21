@@ -75,7 +75,7 @@ Apps that are already running have a **Still open** note on their tile. They're 
 There's a hidden menu over whatever you opened:
 
 - **Push the mouse all the way to the top of the screen** and it slides down (it hides again a few seconds after you move away), or
-- **press PS / Home**, **hold View + Start** (Share/Create + Options, - and +), or press **Ctrl+Alt+Home** to open it until you choose.
+- **press PS / Home**, **hold View + Start** (Share/Create + Options, - and +), or press **Ctrl+Alt+Home** to open it until you choose. While a game or emulator is in front, the controller works only there: use a remote's Home button, **Ctrl+Alt+Home** or the mouse to leave a game.
 
 | Menu option | Does |
 |---|---|
@@ -94,7 +94,7 @@ When you quit an app or game normally, Andy's Couch comes back to the front by i
 ## Emulator notes
 
 - **Dolphin** starts with `-b -C Dolphin.Interface.ConfirmStop=False -C Dolphin.Display.Fullscreen=True -C Graphics.Settings.BorderlessFullscreen=True -e "<game>"`. It opens straight into the game in borderless full screen and closes when the game stops. (Dolphin's normal full screen can lock up when a game is minimized, and hides the in-app menu.)
-- **Redream** starts with `--mode="borderless fullscreen" "<game>"`.
+- **Redream** starts with `--mode="borderless fullscreen" "<game>"`. The couch makes its window one pixel taller than the screen, because at the exact size Windows stutters whenever something shows over it.
 - **RetroArch** starts with `-f -L "<core>" "<game>"`. A core is the part of RetroArch that runs one console, and RetroArch comes without any. The first time you open a game, the couch downloads the one it needs (1 to 3 MB) from `buildbot.libretro.com`, the same place RetroArch's own Core Downloader uses, into RetroArch's `cores` folder. It uses `nestopia` for NES, `snes9x` for SNES, `genesis_plus_gx` for Genesis `mupen64plus_next` for Nintendo 64, `gambatte` for Game Boy and Game Boy Color, and `mgba` for Game Boy Advance. Genesis's core also runs Master System and Game Gear. To use another one, change `core` in the settings file.
 - Each has a tile in the **Emulators** row that opens them without a game, to set up controllers and graphics.
 - File types: `.iso` `.gcm` `.rvz` `.wia` `.ciso` `.gcz` `.tgc` `.wbfs` `.wad` for Dolphin; `.gdi` `.cue` `.cdi` `.chd` for Redream; `.nes` `.unf` `.unif` `.sfc` `.smc` `.md` `.gen` `.smd` `.bin` `.z64` `.n64` `.v64` `.gb` `.gbc` `.gba` `.sms` `.gg` for RetroArch, also inside a `.zip`. Other games in a `.zip`, and anything in a `.7z` or `.rar`, need to be unpacked first; the couch says so when it finds one.
@@ -146,4 +146,4 @@ tests/AndysCouch.Tests    Tests for Core
 - App tiles use each app's own artwork. Store apps (Netflix, Disney+, Plex from the Store) show the wide tile banner and tile color from their package's `AppxManifest.xml`, picking the sharpest image the package has. Desktop apps show their full-size Windows icon.
 - A running app is recognised by the app ID on its window first, then by its process. Netflix from the Store is a web app whose window belongs to `msedge.exe`, so the process alone can't identify it.
 - Store apps are started with `IApplicationActivationManager`. That returns the process ID, so the couch knows when the app closes.
-- Xbox controllers are read with XInput. PlayStation, Switch Pro and other controllers are read through Windows Raw Input with `RIDEV_INPUTSINK`, decoding their USB and Bluetooth report formats (including the extended ones emulators switch them to). Both keep working while another app is in front, which is what makes "back to the couch" work from inside a game. (Windows.Gaming.Input would stop at the edge of the window.)
+- Xbox controllers are read with XInput. PlayStation, Switch Pro and other controllers are read through Windows Raw Input with `RIDEV_INPUTSINK`, decoding their USB and Bluetooth report formats (including the extended ones emulators switch them to). Both keep working while another app is in front, which is what makes "back to the couch" work from inside an app. While an emulator is in front, the couch ignores them. (Windows.Gaming.Input would stop at the edge of the window.)

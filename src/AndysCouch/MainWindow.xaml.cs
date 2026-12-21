@@ -631,6 +631,9 @@ public partial class MainWindow : Window
 
     void OnPadAction(PadAction action)
     {
+        // The emulator reads the same controller, so every press would do something in both.
+        if (IsEmulatorInFront()) return;
+
         // While the hidden menu is open over an app, the controller drives the menu.
         if (_overlay is { IsOpen: true, Sticky: true } && action != PadAction.Home)
         {
@@ -1076,6 +1079,18 @@ public partial class MainWindow : Window
         catch (InvalidOperationException) { return false; }
     }
 
+    /// <summary>An emulator is being played, also while the hidden menu shows over it (that never takes focus).</summary>
+    bool IsEmulatorInFront()
+    {
+        var front = AppWindows.Foreground();
+        if (front == _hwnd) return false;
+        if (front == _overlayHwnd && _session is { } s) front = s.Window;
+        return _config.Emulators.Any(e => e.ExePath.Length > 0 && AppWindows.Belongs(front, new WindowTarget(null, e.ExePath)));
+    }
+
+    bool IsRedream(LaunchSession session) => session.Target?.ExePath is { } exe &&
+        string.Equals(_config.FindEmulator("redream")?.ExePath, exe, StringComparison.OrdinalIgnoreCase);
+
     bool IsCouchInFront()
     {
         if (WindowState == WindowState.Minimized) return false;
@@ -1106,6 +1121,8 @@ public partial class MainWindow : Window
         var app = s is { IsGame: false } && !_presenting && !_curtain ? s.Window : IntPtr.Zero;
         Interlocked.Exchange(ref _appInFront, app);
         _navigator?.SetTarget(app != IntPtr.Zero && s!.ForTv && _config.ArrowsInApps && AppWindows.Foreground() == app && !AppWindows.HandlesArrows(app) ? app : IntPtr.Zero);
+        // Checked all the time because Redream goes back to the exact size whenever it's restored.
+        if (s is not null && (s.IsGame || !_presenting) && IsRedream(s)) AppWindows.AvoidExactFullScreen(s.Window);
         // Wait until a window has finished going full screen: a second try would toggle it back.
         if (_presenting) return;
         if (s is null && TryPickUpNewWindow()) return;

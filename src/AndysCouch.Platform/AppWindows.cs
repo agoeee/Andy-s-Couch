@@ -214,6 +214,18 @@ public static class AppWindows
         foreach (var k in keys.Reverse()) keybd_event(k, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
     }
 
+    /// <summary>
+    /// Makes a window that covers its monitor exactly one pixel taller. At the exact size, the graphics driver can give
+    /// an OpenGL window such as Redream's the whole screen, and then all of Windows stalls for up to half a second at a
+    /// time, most of all when anything shows over it, like the hidden menu.
+    /// </summary>
+    public static void AvoidExactFullScreen(IntPtr hwnd)
+    {
+        if (!IsShown(hwnd) || !IsFullScreen(hwnd) || !TryGetMonitorRect(hwnd, out var m)) return;
+        SetWindowPos(hwnd, IntPtr.Zero, m.left, m.top, m.right - m.left, m.bottom - m.top + 1,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    }
+
     public static void Minimize(IntPtr hwnd) => _ = ShowAsync(hwnd, SW_MINIMIZE);
 
     static bool IsResponding(IntPtr hwnd) =>
@@ -495,7 +507,7 @@ public static class AppWindows
     const uint WM_CLOSE = 0x0010;
     const uint MONITOR_DEFAULTTONEAREST = 2;
     const uint SMTO_ABORTIFHUNG = 2;
-    const uint SWP_FRAMECHANGED = 0x0020, SWP_NOACTIVATE = 0x0010, SWP_NOOWNERZORDER = 0x0200;
+    const uint SWP_FRAMECHANGED = 0x0020, SWP_NOACTIVATE = 0x0010, SWP_NOOWNERZORDER = 0x0200, SWP_NOZORDER = 0x0004, SWP_ASYNCWINDOWPOS = 0x4000;
     const byte VK_LWIN = 0x5B, VK_SHIFT = 0x10, VK_RETURN = 0x0D, VK_F11 = 0x7A;
     const uint KEYEVENTF_KEYUP = 0x0002;
 
