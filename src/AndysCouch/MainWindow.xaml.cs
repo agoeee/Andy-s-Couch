@@ -18,6 +18,7 @@ namespace AndysCouch;
 public partial class MainWindow : Window
 {
     const int HomeHotkeyId = 0xC0C, RemoteHomeHotkeyId = 0xC0D;
+    const int WM_SYSCOMMAND = 0x0112, SC_KEYMENU = 0xF100;
 
     readonly ConfigStore _store = new(System.IO.Path.Combine(ConfigStore.DefaultDataFolder, "config.json"));
     readonly AppConfig _config;
@@ -188,6 +189,8 @@ public partial class MainWindow : Window
             handled = true;
             RemoteHomePressed();
         }
+        // Coming to the front can take a tap on Alt, and the next OK press would then open the window's own menu.
+        if (msg == WM_SYSCOMMAND && (wParam.ToInt64() & 0xFFF0) == SC_KEYMENU) handled = true;
         return IntPtr.Zero;
     }
 
@@ -1432,6 +1435,7 @@ public partial class MainWindow : Window
 
     void SettingsItem_MouseEnter(object sender, MouseEventArgs e)
     {
+        if (Mouse.OverrideCursor is not null) return; // ignore items sliding under a hidden cursor
         if ((sender as FrameworkElement)?.DataContext is SettingsItem item)
             SelectSetting(_settings.IndexOf(item));
     }
