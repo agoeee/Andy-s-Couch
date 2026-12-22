@@ -61,6 +61,19 @@ public static class PageLayout
         return new PageScale(x, p.Left, p.Top, window.Left, window.Top);
     }
 
+    /// <summary>
+    /// The part of an item that shows beside a menu down the left edge of the window. Rows of posters scroll
+    /// underneath it, and apps don't say so.
+    /// </summary>
+    public static ScreenRect BesideMenu(ScreenRect r, IEnumerable<ScreenRect> visible, ScreenRect window)
+    {
+        double left = r.Left;
+        foreach (var m in visible)
+            if (m.Left < window.Left + window.Width * 0.05 && m.Right < window.Left + window.Width * 0.4 && m.Left < r.Left &&
+                m.Right > left && m.Right < r.Right - 12 && m.Bottom > r.Top && m.Top < r.Bottom) left = m.Right;
+        return r with { Left = left };
+    }
+
     static bool IsInside(ScreenRect inner, ScreenRect outer) =>
         outer.ContainsPoint(inner.CenterX, inner.CenterY) && inner.Width * inner.Height < outer.Width * outer.Height * 0.95;
 

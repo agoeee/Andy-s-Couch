@@ -456,6 +456,9 @@ public static class AppWindows
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref POINT point);
 
+    /// <summary>Plex's desktop app, which is its website in a window of its own.</summary>
+    public static bool IsPlex(IntPtr hwnd) => ClassName(hwnd) == "Plex";
+
     /// <summary>Modern Windows apps such as Apple Music, and Plex's own TV version, where the arrow keys already work.</summary>
     public static bool HandlesArrows(IntPtr hwnd) => ClassName(hwnd) == "WinUIDesktopWin32WindowClass" ||
         string.Equals(System.IO.Path.GetFileName(Identify(hwnd).ExePath), "Plex HTPC.exe", StringComparison.OrdinalIgnoreCase);
