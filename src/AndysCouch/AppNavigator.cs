@@ -195,6 +195,8 @@ public sealed class AppNavigator : IDisposable
     bool BringIntoView(Item item, ScreenRect window, List<Item> all, NavDirection direction)
     {
         // An app doesn't scroll to something it counts as on screen, even if only the edge of it is. The one after it does the job.
+        bool sideways = direction is NavDirection.Left or NavDirection.Right;
+        if (!sideways && ScrollTo(item, window)) return true;
         if (BoundsNow(item, out _) is not null && SpatialNav.Next(all.Select(i => i.Bounds).ToList(), item.Bounds, direction) is var after and >= 0 &&
             ScrollTo(all[after], window)) Thread.Sleep(50);
         if (ScrollTo(item, window)) return true;
