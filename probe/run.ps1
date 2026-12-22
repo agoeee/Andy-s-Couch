@@ -23,6 +23,6 @@ foreach($c in '1 new','1.5 new','2 new'){ $sf,$v=$c -split ' '; foreach($q in ,1
   "===== plex scale $sf $v"; $env:QT_SCALE_FACTOR=$sf
   Start-Process $exe; Start-Sleep 25
   Get-Process | ? { $_.MainWindowTitle } | % { "$($_.Name): $($_.MainWindowTitle)" }
-  $p=Start-Process "bin/$v/drive.exe" "Plex out/plex$sf-$v DRRDRRRRRRLLLLLLDDDRUULLLE" -PassThru -NoNewWindow -RedirectStandardOutput "l.txt"; if(-not $p.WaitForExit(90000)){$p.Kill()}; Get-Content l.txt
+  $p=Start-Process "bin/$v/drive.exe" "Plex out/plex$sf-$v DRRDRRRRRRLLLLLLDDDRRUULLE" -PassThru -NoNewWindow -RedirectStandardOutput "l.txt"; if(-not $p.WaitForExit(90000)){$p.Kill()}; Get-Content l.txt
   Get-Process Plex*,QtWebEngine* -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 3
 }}

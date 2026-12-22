@@ -11,7 +11,7 @@ static class Drive {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
     static IntPtr FindTitle(string t) { IntPtr f = default; EnumWindows((h, _) => { var s = new StringBuilder(300); GetWindowText(h, s, 300); if (IsWindowVisible(h) && s.ToString().Contains(t)) { f = h; return false; } return true; }, default); return f; }
     static void Pump(int ms) { var f = new DispatcherFrame(); var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) }; t.Tick += (_, _) => { t.Stop(); f.Continue = false; }; t.Start(); Dispatcher.PushFrame(f); }
-    static readonly string[] a0 = { "plex1-new-09R", "plex1.5-new-09R", "plex2-new-06R", "plex1.5-new-14L" };
+    static readonly string[] a0 = { "plex1-new-09R", "plex1.5-new-14L", "plex2-new-06R", "plex2-new-22U" };
     static void Shot(string n) { var b = System.Windows.Forms.Screen.PrimaryScreen!.Bounds; using var i = new Bitmap(b.Width, b.Height); using var g = Graphics.FromImage(i); g.CopyFromScreen(0, 0, 0, 0, i.Size); i.Save(n + ".png");
         if (a0.Contains(System.IO.Path.GetFileName(n))) { using var t = new Bitmap(i, 960, 540); using var m = new System.IO.MemoryStream(); t.Save(m, System.Drawing.Imaging.ImageFormat.Jpeg); Console.WriteLine($"IMG {System.IO.Path.GetFileName(n)} {Convert.ToBase64String(m.ToArray())}"); } }
     [STAThread] static void Main(string[] a) {
