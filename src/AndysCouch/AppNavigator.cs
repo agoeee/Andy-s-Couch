@@ -36,6 +36,7 @@ public sealed class AppNavigator : IDisposable
     Item? _current;
     ScreenRect? _place; // where the highlight last was, in case the page swaps the item under it for a new one
     PageScale _scale = PageScale.None;
+    List<ScreenRect> _visible = new(); // what was on screen at the last look
     IntPtr _currentWindow;
     (int x, int y) _cursor;
     DateTime _playerUntil;
@@ -166,7 +167,7 @@ public sealed class AppNavigator : IDisposable
             // The next one in a row, or the next row, may have to be scrolled to first.
             var all = items.Concat(beyond.Where(i => IsNear(i.Bounds, from!.Value, bounds))).ToList();
             int closest = SpatialNav.Next(all.Select(i => i.Bounds).ToList(), from!.Value, direction);
-            if (closest >= items.Count && BringIntoView(all[closest], bounds)) { Select(all[closest], bounds); return; }
+            if (closest >= items.Count && BringIntoView(all[closest], bounds, all, direction)) { Select(all[closest], bounds); return; }
         }
         int next = start ? SpatialNav.First(rects, bounds) : SpatialNav.Next(rects, from!.Value, direction);
 
@@ -191,7 +192,17 @@ public sealed class AppNavigator : IDisposable
         Math.Abs(r.CenterX - from.CenterX) < window.Width && Math.Abs(r.CenterY - from.CenterY) < window.Height;
 
     /// <summary>Scrolls to an item. False if it stays out of sight, such as something in a closed menu.</summary>
-    bool BringIntoView(Item item, ScreenRect window)
+    bool BringIntoView(Item item, ScreenRect window, List<Item> all, NavDirection direction)
+    {
+        // An app doesn't scroll to something it counts as on screen, even if only the edge of it is. The one after it does the job.
+        if (BoundsNow(item, out _) is not null && SpatialNav.Next(all.Select(i => i.Bounds).ToList(), item.Bounds, direction) is var after and >= 0 &&
+            ScrollTo(all[after], window)) Thread.Sleep(50);
+        if (ScrollTo(item, window)) return true;
+        if (_current is not null) Focus(_current);
+        return false;
+    }
+
+    bool ScrollTo(Item item, ScreenRect window)
     {
         Focus(item);
         var at = item.Element.Current.BoundingRectangle;
@@ -205,7 +216,6 @@ public sealed class AppNavigator : IDisposable
             still = now == at ? still + 1 : 0;
             at = now;
         }
-        if (_current is not null) Focus(_current);
         return false;
     }
 
@@ -298,6 +308,7 @@ public sealed class AppNavigator : IDisposable
                 (page is not { } p || d.Width * d.Height > p.Width * p.Height)) page = d;
         _scale = PageLayout.ScaleOf(page, inside);
 
+        bool plex = AppWindows.IsPlex(window);
         var elements = new List<AutomationElement>();
         var described = new List<PageItem>();
         bool playing = false, hasPlayer = false, handle = false;
@@ -319,6 +330,8 @@ public sealed class AppNavigator : IDisposable
                 continue;
             }
             if (!e.Cached.IsKeyboardFocusable) continue;
+            // The arrows that turn a row of posters: the remote scrolls the row itself, and these sit in the way between rows.
+            if (plex && e.Cached.Name is ("Next Page" or "Previous Page")) continue;
             elements.Add(e);
             described.Add(new PageItem(r, KindOf(e.Cached.ControlType), !e.Cached.IsOffscreen,
                 e.GetCachedPropertyValue(AutomationElement.IsInvokePatternAvailableProperty) is true));
@@ -330,7 +343,8 @@ public sealed class AppNavigator : IDisposable
             var r = described[i].Rect;
             (described[i].Visible && SpatialNav.IsTarget(r, bounds) ? items : beyond).Add(new Item(elements[i], r, elements[i].Cached.Name));
         }
-        if (handle && !playing && PageLayout.IsWatching(items.Select(i => i.Bounds), bounds)) playing = hasPlayer = true;
+        _visible = items.Select(i => i.Bounds).ToList();
+        if (handle && !playing && PageLayout.IsWatching(_visible, bounds)) playing = hasPlayer = true;
         return new Page(items, beyond, playing, hasPlayer);
     }
 
@@ -379,7 +393,7 @@ public sealed class AppNavigator : IDisposable
     void Show(ScreenRect r, ScreenRect window)
     {
         _place = r;
-        if (r.Within(window) is not { } visible) return;
+        if (PageLayout.BesideMenu(r, _visible, window).Within(window) is not { } visible) return;
         _highlighting = true;
         _ui.InvokeAsync(() => { if (_highlighting) _highlight.ShowAround(visible); });
     }
