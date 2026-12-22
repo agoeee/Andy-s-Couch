@@ -446,8 +446,9 @@ public static class AppWindows
     public static ScreenRect Bounds(IntPtr hwnd) =>
         GetWindowRect(hwnd, out var r) ? new ScreenRect(r.left, r.top, r.right, r.bottom) : default;
 
-    /// <summary>Modern Windows apps such as Apple Music, where the arrow keys already work.</summary>
-    public static bool HandlesArrows(IntPtr hwnd) => ClassName(hwnd) == "WinUIDesktopWin32WindowClass";
+    /// <summary>Modern Windows apps such as Apple Music, and Plex's own TV version, where the arrow keys already work.</summary>
+    public static bool HandlesArrows(IntPtr hwnd) => ClassName(hwnd) == "WinUIDesktopWin32WindowClass" ||
+        string.Equals(System.IO.Path.GetFileName(Identify(hwnd).ExePath), "Plex HTPC.exe", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>True for a web app that runs inside Edge or Chrome, such as Netflix, or a website opened by the couch.</summary>
     public static bool IsWebApp(IntPtr hwnd) =>

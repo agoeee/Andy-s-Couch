@@ -9,6 +9,12 @@ public readonly record struct ScreenRect(double Left, double Top, double Right, 
     public double CenterY => (Top + Bottom) / 2;
 
     public bool Contains(ScreenRect o) => o.Left >= Left && o.Right <= Right && o.Top >= Top && o.Bottom <= Bottom;
+    /// <summary>The part of this that's inside another, or null if none is.</summary>
+    public ScreenRect? Within(ScreenRect o)
+    {
+        var r = new ScreenRect(Math.Max(Left, o.Left), Math.Max(Top, o.Top), Math.Min(Right, o.Right), Math.Min(Bottom, o.Bottom));
+        return r.Width > 0 && r.Height > 0 ? r : null;
+    }
     public bool ContainsPoint(double x, double y) => x >= Left && x <= Right && y >= Top && y <= Bottom;
 }
 
@@ -20,9 +26,11 @@ public static class SpatialNav
 {
     /// <summary>Whether something is worth stopping at: on screen, not tiny, and not the whole page.</summary>
     public static bool IsTarget(ScreenRect r, ScreenRect window) =>
-        r.Width >= 12 && r.Height >= 12 &&
-        window.ContainsPoint(r.CenterX, r.CenterY) &&
-        r.Width * r.Height < window.Width * window.Height * 0.5;
+        HasSize(r, window) && window.ContainsPoint(r.CenterX, r.CenterY);
+
+    /// <summary>Not tiny, and not the whole page, wherever it is.</summary>
+    public static bool HasSize(ScreenRect r, ScreenRect window) =>
+        r.Width >= 12 && r.Height >= 12 && r.Width * r.Height < window.Width * window.Height * 0.5;
 
     /// <summary>
     /// Where to begin: the top left item, leaving out the menu bar along the top and anything at the very bottom
@@ -59,13 +67,25 @@ public static class SpatialNav
             if (sideways)
             {
                 double overlap = Math.Min(r.Bottom, from.Bottom) - Math.Max(r.Top, from.Top);
-                if (overlap <= 0) return null;
+                // Only just touching isn't the same row.
+                if (overlap < Math.Min(r.Height, from.Height) * 0.25) return null;
                 return gap + Math.Abs(r.CenterY - from.CenterY);
             }
             double beside = Math.Max(0, Math.Max(r.Left - from.Right, from.Left - r.Right));
             return gap * 2 + beside * 2 + Math.Abs(r.CenterX - from.CenterX) * 0.2;
         });
     }
+
+    /// <summary>
+    /// Something bigger to the side of a small button that has nothing exactly level with it, such as the posters beside
+    /// a menu whose lines fall between two rows. Or -1.
+    /// </summary>
+    public static int Beside(IReadOnlyList<ScreenRect> items, ScreenRect from, NavDirection direction) => Best(items, r =>
+    {
+        double gap = direction == NavDirection.Right ? r.Left - from.Right : from.Left - r.Right;
+        double apart = Math.Max(r.Top - from.Bottom, from.Top - r.Bottom);
+        return gap < 0 || from.Height > r.Height * 0.5 || apart > from.Height * 2 ? null : gap + Math.Max(0, apart) * 2;
+    });
 
     static int Best(IReadOnlyList<ScreenRect> items, Func<ScreenRect, double?> cost)
     {
