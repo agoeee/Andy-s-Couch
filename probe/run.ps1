@@ -7,7 +7,7 @@ Remove-Item -Recurse probe/drive/obj
 dotnet build probe/drive -c Release -o bin/old "-p:Couch=$pwd\old\src" 2>&1 | sls "error|Warn|Elapsed" | select -First 8
 $edge='C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
 $keys='DRRRRRRRLLDDLLUUDDDDDLLDDUU'
-foreach($sf in '1','1.5'){ foreach($v in ,'new'){
+foreach($sf in ,'1.5'){ foreach($v in ,'new'){
   "===== edge scale $sf $v"
   Start-Process $edge "--app=file:///$($pwd -replace '\\','/')/probe/page.html --user-data-dir=$pwd\prof$v$sf --no-first-run --start-fullscreen --force-device-scale-factor=$sf"
   Start-Sleep 6
@@ -19,7 +19,7 @@ Invoke-WebRequest (Invoke-RestMethod https://plex.tv/api/downloads/6.json).compu
 7z x plex.exe -oplexapp -y | sls "error|Warn|Elapsed" | select -First 8
 $exe=(Get-ChildItem plexapp -Recurse -Filter Plex.exe | select -First 1).FullName; "exe $exe"
 Get-ChildItem plexapp -Recurse -Filter 'Qt*Core.dll' | % { "$($_.Name) $($_.VersionInfo.FileVersion)" }
-foreach($c in '1 new','1.5 old','1.5 new','2 new'){ $sf,$v=$c -split ' '; foreach($q in ,1){
+foreach($c in '1 new','1.5 new','2 new'){ $sf,$v=$c -split ' '; foreach($q in ,1){
   "===== plex scale $sf $v"; $env:QT_SCALE_FACTOR=$sf
   Start-Process $exe; Start-Sleep 25
   Get-Process | ? { $_.MainWindowTitle } | % { "$($_.Name): $($_.MainWindowTitle)" }
