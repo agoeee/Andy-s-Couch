@@ -69,7 +69,7 @@ public static class PageLayout
     {
         double left = r.Left;
         foreach (var m in visible)
-            if (m.Left < window.Left + window.Width * 0.05 && m.Right < window.Left + window.Width * 0.4 && m.Left < r.Left &&
+            if (m.Left >= window.Left - 2 && m.Left < window.Left + window.Width * 0.05 && m.Right < window.Left + window.Width * 0.4 && m.Left < r.Left &&
                 m.Right > left && m.Right < r.Right - 12 && m.Bottom > r.Top && m.Top < r.Bottom) left = m.Right;
         return r with { Left = left };
     }
