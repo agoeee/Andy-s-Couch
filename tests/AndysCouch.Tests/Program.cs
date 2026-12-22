@@ -592,6 +592,60 @@ Eq(false, SpatialNav.IsTarget(screen, screen), "not the whole page");
 Eq(false, SpatialNav.IsTarget(At(10, 10, 1, 1), screen), "not a hidden skip link");
 Eq(false, SpatialNav.IsTarget(At(1900, 500, 340, 190), screen), "not mostly off screen");
 
+// A small menu line that falls between two rows of posters still reaches them.
+var beside = new[] { At(400, 200, 200, 300), At(620, 200, 200, 300), At(400, 600, 200, 300) };
+Eq(-1, SpatialNav.Next(beside, At(20, 530, 200, 40), NavDirection.Right), "nothing level with it");
+Eq(0, SpatialNav.Beside(beside, At(20, 530, 200, 40), NavDirection.Right), "so the nearest poster");
+Eq(-1, SpatialNav.Beside(profiles, profiles[3], NavDirection.Right), "a poster doesn't leave its row for a corner button");
+Eq(At(1800, 500, 120, 190), At(1800, 500, 340, 190).Within(screen), "the box stays inside the app");
+Eq<ScreenRect?>(null, At(2000, 500, 340, 190).Within(screen), "or isn't drawn");
+
+// ---------- PageLayout ----------
+// Plex's home page: a menu down the side, rows of posters that scroll sideways, titles under the posters.
+var link = PageItemKind.Link; var control = PageItemKind.Control; var area = PageItemKind.Area;
+var plex = new PageItem[]
+{
+    new(At(0, 60, 240, 1020), area, Opens: false),       // 0 the menu's scrolling panel
+    new(At(10, 80, 220, 40), link),                      // 1 Home
+    new(At(10, 130, 220, 40), link),                     // 2 Movies
+    new(At(240, 60, 1680, 1020), area, Opens: false),    // 3 the page's scrolling panel
+    new(At(260, 150, 3000, 340), area, Opens: false),    // 4 the row itself, far wider than the screen
+    new(At(260, 100, 200, 30), link),                    // 5 "Continue watching"
+    new(At(260, 150, 180, 270), link),                   // 6 poster
+    new(At(330, 260, 40, 40), control),                  // 7 play button on it
+    new(At(400, 380, 30, 30), control),                  // 8 more button on it
+    new(At(260, 428, 120, 20), link),                    // 9 title under it
+    new(At(260, 450, 60, 18), link),                     // 10 second line
+    new(At(460, 150, 180, 270), link),                   // 11 next poster
+    new(At(1900, 150, 180, 270), link, Visible: false),  // 12 scrolled out of view
+    new(At(260, 520, 200, 30), link),                    // 13 the next row's heading
+    new(At(260, 570, 180, 270), link),                   // 14 and its poster
+};
+SeqEq(new[] { 1, 2, 5, 6, 7, 8, 11, 12, 13, 14 }, PageLayout.Pick(plex, screen), "no panels, rows or titles");
+var stops = PageLayout.Pick(plex, screen).Where(i => plex[i].Visible).ToList();
+int Go(int from, NavDirection d) => SpatialNav.Next(stops.Select(i => plex[i].Rect).ToList(), plex[from].Rect, d) is var n and >= 0 ? stops[n] : -1;
+Eq(11, Go(6, NavDirection.Right), "poster to poster");
+Eq(13, Go(6, NavDirection.Down), "past the titles");
+Eq(14, Go(13, NavDirection.Down), "to the next row");
+Eq(6, Go(11, NavDirection.Left), "and back");
+// A row that is itself a list item isn't a stop, but a poster in one is. So is a panel that opens something.
+SeqEq(new[] { 1, 2 }, PageLayout.Pick(new PageItem[] { new(At(0, 200, 900, 300), control), new(At(10, 210, 180, 280), link), new(At(200, 210, 180, 280), link) }, screen), "a list item that is a row");
+SeqEq(new[] { 0 }, PageLayout.Pick(new PageItem[] { new(At(100, 100, 200, 300), area) }, screen), "a panel that opens");
+SeqEq(new[] { 1, 2 }, PageLayout.Pick(new PageItem[] { new(At(0, 0, 900, 500), area, Opens: false), new(At(100, 100, 200, 300), area, Opens: false), new(At(400, 100, 200, 300), area, Opens: false) }, screen), "an app that only has panels");
+SeqEq(new[] { 0, 1 }, PageLayout.Pick(new PageItem[] { new(At(100, 100, 1200, 400), link), new(At(100, 510, 150, 30), link) }, screen), "a link under a banner stays");
+// With display scaling at 150%, some apps report everything half as big again.
+var scale = PageLayout.ScaleOf(At(0, 0, 2880, 1620), screen);
+Eq(At(100, 200, 300, 400), scale.Apply(At(150, 300, 450, 600)), "scaled back");
+Eq(PageScale.None, PageLayout.ScaleOf(screen, screen), "nothing to correct");
+Eq(PageScale.None, PageLayout.ScaleOf(At(0, 0, 1920, 4000), screen), "a long page isn't scaling");
+Eq(PageScale.None, PageLayout.ScaleOf(At(0, 40, 1920, 1040), screen), "nor is a title bar");
+Eq(PageScale.None, PageLayout.ScaleOf(At(320, 180, 1280, 720), screen), "nor a small page in the middle");
+Eq(PageScale.None, PageLayout.ScaleOf(null, screen), "no page");
+// Players that only describe the handle of the position bar.
+Eq(true, PageLayout.IsPosition("Seek", 0) && PageLayout.IsPosition("", 5400) && !PageLayout.IsPosition("Volume", 100), "position or volume");
+Eq(true, PageLayout.IsWatching(new[] { At(20, 20, 40, 40), At(900, 1000, 60, 60), At(1000, 1000, 60, 60) }, screen), "a video with its controls");
+Eq(false, PageLayout.IsWatching(stops.Select(i => plex[i].Rect), screen), "browsing with a small player");
+
 // ---------- BoxArtService ----------
 // Some covers in the collection are links: the download is the other file's name instead of a picture.
 var artDir = Path.Combine(Path.GetTempPath(), "couchart_" + Guid.NewGuid().ToString("N"));

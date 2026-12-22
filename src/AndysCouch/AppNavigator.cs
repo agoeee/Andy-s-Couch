@@ -19,6 +19,12 @@ public sealed class AppNavigator : IDisposable
 
     sealed record Item(AutomationElement Element, ScreenRect Bounds, string Name);
 
+    /// <param name="Items">Everything on screen that can be chosen.</param>
+    /// <param name="Beyond">What else there is on the page, scrolled out of view.</param>
+    /// <param name="Playing">A video player is showing.</param>
+    /// <param name="HasPlayer">There is a player on the page, but it may be scrolled away.</param>
+    sealed record Page(List<Item> Items, List<Item> Beyond, bool Playing, bool HasPlayer);
+
     readonly BlockingCollection<(IntPtr window, int key)> _keys = new(2); // a held arrow mustn't run on after it's let go
     readonly HighlightWindow _highlight = new();
     readonly Dispatcher _ui = Dispatcher.CurrentDispatcher;
@@ -28,6 +34,8 @@ public sealed class AppNavigator : IDisposable
 
     // Only used on the worker thread.
     Item? _current;
+    ScreenRect? _place; // where the highlight last was, in case the page swaps the item under it for a new one
+    PageScale _scale = PageScale.None;
     IntPtr _currentWindow;
     (int x, int y) _cursor;
     DateTime _playerUntil;
@@ -113,7 +121,7 @@ public sealed class AppNavigator : IDisposable
         if (window != _videoWindow) { _fullScreen.Reset(); _videoWindow = window; }
 
         var time = Stopwatch.StartNew();
-        var (items, playing, hasPlayer) = Find(window);
+        var (items, _, playing, hasPlayer) = Find(window);
         // On a big page looking takes a while, and an arrow pressed meanwhile has to wait for it.
         _nextLook = DateTime.UtcNow.AddSeconds(Math.Max(1, time.Elapsed.TotalSeconds * 5));
 
@@ -129,11 +137,11 @@ public sealed class AppNavigator : IDisposable
         if (key is RemoteKeys.Left or RemoteKeys.Right && IsTyping(needText: true)) { RemoteKeys.Press(key); return; }
 
         var bounds = AppWindows.Bounds(window);
-        var (items, playing, _) = Find(window);
+        var (items, beyond, playing, _) = Find(window);
         if (items.Count < FewItems && !playing && _current is null)
         {
             Thread.Sleep(400); // the first answer can come before the page has described itself
-            (items, playing, _) = Find(window);
+            (items, beyond, playing, _) = Find(window);
         }
         if (playing || items.Count < FewItems)
         {
@@ -144,7 +152,9 @@ public sealed class AppNavigator : IDisposable
         }
 
         var rects = items.Select(i => i.Bounds).ToList();
-        var from = _current is null ? null : BoundsNow(_current);
+        ScreenRect? from = null;
+        // Pages redraw their posters all the time. The highlight stays where it was, not back at the top.
+        if (_current is not null) from = BoundsNow(_current, out bool gone) ?? (gone ? _place : null);
         bool start = from is null || !SpatialNav.IsTarget(from.Value, bounds);
         var direction = key switch
         {
@@ -155,12 +165,45 @@ public sealed class AppNavigator : IDisposable
 
         if (next < 0)
         {
-            // Nothing more on this part of the page: bring up the next part, and carry on from there.
+            if (start) return;
+            // More of the same row, or the next one, that has to be scrolled to first.
+            int far = SpatialNav.Next(beyond.Select(i => i.Bounds).ToList(), from!.Value, direction);
+            if (far >= 0 && IsNear(beyond[far].Bounds, from.Value, bounds) && BringIntoView(beyond[far], bounds)) { Select(beyond[far], bounds); return; }
+            if (direction is NavDirection.Left or NavDirection.Right && SpatialNav.Beside(rects, from.Value, direction) is var beside and >= 0)
+            {
+                Select(items[beside], bounds);
+                return;
+            }
+            // Nothing the page tells us about: bring up its next part, and carry on from there.
             if (direction is NavDirection.Up or NavDirection.Down)
                 RemoteKeys.Press(direction == NavDirection.Up ? RemoteKeys.PageUp : RemoteKeys.PageDown);
             return;
         }
         Select(items[next], bounds);
+    }
+
+    /// <summary>No further than a screen away.</summary>
+    static bool IsNear(ScreenRect r, ScreenRect from, ScreenRect window) =>
+        Math.Abs(r.CenterX - from.CenterX) < window.Width && Math.Abs(r.CenterY - from.CenterY) < window.Height;
+
+    /// <summary>Scrolls to an item. False if it stays out of sight, such as something in a closed menu.</summary>
+    bool BringIntoView(Item item, ScreenRect window)
+    {
+        Focus(item);
+        for (int i = 0; i < 10; i++)
+        {
+            Thread.Sleep(50);
+            if (BoundsNow(item, out _) is { } r && SpatialNav.IsTarget(r, window)) return true;
+            if (i == 3 && item.Element.TryGetCurrentPattern(ScrollItemPattern.Pattern, out var scroll)) ((ScrollItemPattern)scroll).ScrollIntoView();
+        }
+        if (_current is not null) Focus(_current);
+        return false;
+    }
+
+    static void Focus(Item item)
+    {
+        try { item.Element.SetFocus(); }
+        catch (Exception ex) when (ex is InvalidOperationException or ElementNotAvailableException or System.Runtime.InteropServices.COMException) { }
     }
 
     void Select(Item item, ScreenRect window)
@@ -172,10 +215,9 @@ public sealed class AppNavigator : IDisposable
             AppWindows.CursorPosition(out _cursor.x, out _cursor.y);
         }
         _current = item;
-        try { item.Element.SetFocus(); }
-        catch (Exception ex) when (ex is InvalidOperationException or ElementNotAvailableException or System.Runtime.InteropServices.COMException) { }
+        Focus(item);
         Thread.Sleep(60); // taking focus can scroll the page
-        Show(BoundsNow(item) ?? item.Bounds);
+        Show(BoundsNow(item, out _) ?? item.Bounds, window);
     }
 
     void Open(IntPtr window)
@@ -183,8 +225,9 @@ public sealed class AppNavigator : IDisposable
         if (_current is { } item)
         {
             bool focused = item.Element.Current.HasKeyboardFocus;
-            var at = BoundsNow(item);
+            var at = BoundsNow(item, out _);
             Clear(keepPlace: true);
+            _place = null; // what opens is a new page
             if (focused) RemoteKeys.Press(RemoteKeys.Enter);
             else if (item.Element.TryGetCurrentPattern(InvokePattern.Pattern, out var invoke)) ((InvokePattern)invoke).Invoke();
             else if (at is { } r) AppWindows.Click((int)r.CenterX, (int)r.CenterY);
@@ -192,7 +235,7 @@ public sealed class AppNavigator : IDisposable
         }
         if (IsTyping(needText: false)) { RemoteKeys.Press(RemoteKeys.Enter); return; }
         // Nothing highlighted: play or pause a video, the way OK does on a TV.
-        RemoteKeys.Press(Find(window).playing ? RemoteKeys.Space : RemoteKeys.Enter);
+        RemoteKeys.Press(Find(window).Playing ? RemoteKeys.Space : RemoteKeys.Enter);
     }
 
     void GoBack(IntPtr window)
@@ -212,12 +255,11 @@ public sealed class AppNavigator : IDisposable
     /// <summary>Enough about a page to tell whether it's still the same one.</summary>
     string Describe(IntPtr window)
     {
-        var (items, playing, _) = Find(window);
+        var (items, _, playing, _) = Find(window);
         return $"{playing}|{string.Join('|', items.Select(i => i.Name))}";
     }
 
-    /// <summary>Everything on screen that can be chosen, and whether a video player is showing, or at least on the page (it may be scrolled away).</summary>
-    static (List<Item> items, bool playing, bool hasPlayer) Find(IntPtr window)
+    Page Find(IntPtr window)
     {
         var bounds = AppWindows.Bounds(window);
         var request = new CacheRequest { AutomationElementMode = AutomationElementMode.Full };
@@ -225,46 +267,79 @@ public sealed class AppNavigator : IDisposable
         request.Add(AutomationElement.ControlTypeProperty);
         request.Add(AutomationElement.IsOffscreenProperty);
         request.Add(AutomationElement.NameProperty);
+        request.Add(AutomationElement.IsKeyboardFocusableProperty);
+        request.Add(AutomationElement.IsInvokePatternAvailableProperty);
+        request.Add(RangeValuePattern.MaximumProperty);
 
         AutomationElementCollection found;
         using (request.Activate())
             found = AutomationElement.FromHandle(window).FindAll(TreeScope.Descendants, new OrCondition(
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Slider),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document),
                 new AndCondition(
                     new PropertyCondition(AutomationElement.IsKeyboardFocusableProperty, true),
                     new PropertyCondition(AutomationElement.IsEnabledProperty, true))));
 
-        var items = new List<Item>();
-        bool playing = false, hasPlayer = false;
+        ScreenRect? page = null;
+        foreach (AutomationElement e in found)
+            if (e.Cached.ControlType == ControlType.Document && ToRect(e.Cached.BoundingRectangle) is { } d &&
+                (page is not { } p || d.Width * d.Height > p.Width * p.Height)) page = d;
+        _scale = PageLayout.ScaleOf(page, bounds);
+
+        var elements = new List<AutomationElement>();
+        var described = new List<PageItem>();
+        bool playing = false, hasPlayer = false, handle = false;
         foreach (AutomationElement e in found)
         {
-            if (ToRect(e.Cached.BoundingRectangle) is not { } r) continue;
+            if (ToRect(e.Cached.BoundingRectangle) is not { } raw) continue;
+            var r = _scale.Apply(raw);
             // A player's position bar is about as wide as the video. Volume controls are short.
             if (e.Cached.ControlType == ControlType.Slider)
             {
-                if (r.Width <= bounds.Width * 0.5) continue;
+                if (r.Width <= bounds.Width * 0.5)
+                {
+                    handle |= !e.Cached.IsOffscreen && PageLayout.IsPosition(e.Cached.Name,
+                        e.GetCachedPropertyValue(RangeValuePattern.MaximumProperty) is double max ? max : 0);
+                    continue;
+                }
                 hasPlayer = true;
                 if (!e.Cached.IsOffscreen) playing = true;
                 continue;
             }
-            if (e.Cached.IsOffscreen) continue;
-            if (SpatialNav.IsTarget(r, bounds)) items.Add(new Item(e, r, e.Cached.Name));
+            if (!e.Cached.IsKeyboardFocusable) continue;
+            elements.Add(e);
+            described.Add(new PageItem(r, KindOf(e.Cached.ControlType), !e.Cached.IsOffscreen,
+                e.GetCachedPropertyValue(AutomationElement.IsInvokePatternAvailableProperty) is true));
         }
-        return (items, playing, hasPlayer);
+
+        List<Item> items = new(), beyond = new();
+        foreach (int i in PageLayout.Pick(described, bounds))
+        {
+            var r = described[i].Rect;
+            (described[i].Visible && SpatialNav.IsTarget(r, bounds) ? items : beyond).Add(new Item(elements[i], r, elements[i].Cached.Name));
+        }
+        if (handle && !playing && PageLayout.IsWatching(items.Select(i => i.Bounds), bounds)) playing = hasPlayer = true;
+        return new Page(items, beyond, playing, hasPlayer);
     }
+
+    static PageItemKind KindOf(ControlType type) =>
+        type == ControlType.Hyperlink ? PageItemKind.Link :
+        type == ControlType.Button || type == ControlType.SplitButton || type == ControlType.CheckBox || type == ControlType.RadioButton ||
+        type == ControlType.ComboBox || type == ControlType.Edit || type == ControlType.MenuItem || type == ControlType.TabItem ||
+        type == ControlType.ListItem || type == ControlType.TreeItem || type == ControlType.DataItem ? PageItemKind.Control : PageItemKind.Area;
 
     /// <summary>Keeps the highlight on its item while the page moves, and drops it as soon as the mouse is used.</summary>
     void Follow()
     {
         AppWindows.CursorPosition(out int x, out int y);
         bool mouse = Math.Abs(x - _cursor.x) + Math.Abs(y - _cursor.y) > 12;
-        if (mouse || _current is null || AppWindows.Foreground() != _currentWindow || BoundsNow(_current) is not { } r ||
+        if (mouse || _current is null || AppWindows.Foreground() != _currentWindow || BoundsNow(_current, out _) is not { } r ||
             !SpatialNav.IsTarget(r, AppWindows.Bounds(_currentWindow)))
         {
             Clear(keepPlace: !mouse);
             return;
         }
-        Show(r);
+        Show(r, AppWindows.Bounds(_currentWindow));
     }
 
     static bool IsTyping(bool needText)
@@ -274,24 +349,33 @@ public sealed class AppNavigator : IDisposable
         return !needText || (e.TryGetCurrentPattern(ValuePattern.Pattern, out var v) && ((ValuePattern)v).Current.Value.Length > 0);
     }
 
-    static ScreenRect? BoundsNow(Item item)
+    /// <summary>Where an item is on the screen, or null if it's out of view.</summary>
+    /// <param name="gone">The page no longer has it at all.</param>
+    ScreenRect? BoundsNow(Item item, out bool gone)
     {
-        try { return item.Element.Current.IsOffscreen ? null : ToRect(item.Element.Current.BoundingRectangle); }
-        catch (Exception ex) when (ex is ElementNotAvailableException or InvalidOperationException or System.Runtime.InteropServices.COMException) { return null; }
+        gone = false;
+        try { return !item.Element.Current.IsOffscreen && ToRect(item.Element.Current.BoundingRectangle) is { } r ? _scale.Apply(r) : null; }
+        catch (Exception ex) when (ex is ElementNotAvailableException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            gone = true;
+            return null;
+        }
     }
 
     static ScreenRect? ToRect(System.Windows.Rect r) => r.IsEmpty || double.IsInfinity(r.Width) ? null : new ScreenRect(r.Left, r.Top, r.Right, r.Bottom);
 
-    void Show(ScreenRect r)
+    void Show(ScreenRect r, ScreenRect window)
     {
+        _place = r;
+        if (r.Within(window) is not { } visible) return;
         _highlighting = true;
-        _ui.InvokeAsync(() => { if (_highlighting) _highlight.ShowAround(r); });
+        _ui.InvokeAsync(() => { if (_highlighting) _highlight.ShowAround(visible); });
     }
 
     /// <param name="keepPlace">The next arrow carries on from here, if it's still on screen.</param>
     void Clear(bool keepPlace = false)
     {
-        if (!keepPlace) _current = null;
+        if (!keepPlace) { _current = null; _place = null; }
         if (!_highlighting) return;
         _highlighting = false;
         _ui.InvokeAsync(_highlight.Hide);
