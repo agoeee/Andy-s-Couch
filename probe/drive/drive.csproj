@@ -2,7 +2,7 @@
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0-windows</TargetFramework><UseWPF>true</UseWPF><UseWindowsForms>true</UseWindowsForms>
   <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><ApplicationManifest>..\..\src\AndysCouch\app.manifest</ApplicationManifest>
   <Couch Condition="'$(Couch)'==''">..\..\src</Couch><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>
-  <ItemGroup>
+  <ItemGroup><Using Remove="System.Windows.Forms" /><Using Remove="System.Drawing" />
     <Compile Include="Drive.cs" /><Compile Include="$(Couch)\AndysCouch\AppNavigator.cs" /><Compile Include="$(Couch)\AndysCouch\HighlightWindow.cs" />
     <ProjectReference Include="$(Couch)\AndysCouch.Core\AndysCouch.Core.csproj" /><ProjectReference Include="$(Couch)\AndysCouch.Platform\AndysCouch.Platform.csproj" />
   </ItemGroup>

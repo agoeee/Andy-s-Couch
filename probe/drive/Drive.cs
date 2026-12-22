@@ -1,4 +1,4 @@
-using System.Diagnostics; using System.Drawing; using System.Runtime.InteropServices; using System.Text; using System.Windows.Automation; using System.Windows.Threading;
+using System.Diagnostics; using Bitmap = System.Drawing.Bitmap; using Graphics = System.Drawing.Graphics; using System.Runtime.InteropServices; using System.Text; using System.Windows.Automation; using System.Windows.Threading;
 using AndysCouch.Platform;
 namespace AndysCouch {
 static class App { public static void Log(Exception e) => Console.WriteLine("LOG " + e); }

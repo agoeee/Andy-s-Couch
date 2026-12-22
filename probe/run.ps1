@@ -1,8 +1,9 @@
 $ErrorActionPreference='Continue'; mkdir out -Force | Out-Null
 git archive origin/main src -o old.zip; Expand-Archive old.zip old
-dotnet build probe/drive -c Release -o bin/new 2>&1 | select -Last 3
+dotnet build probe/drive -c Release -o bin/new 2>&1 | sls "error|Warn|Elapsed" | select -First 8
+if(!(Test-Path bin/new/drive.exe)){exit 1}
 Remove-Item -Recurse probe/drive/obj
-dotnet build probe/drive -c Release -o bin/old "-p:Couch=$pwd\old\src" 2>&1 | select -Last 3
+dotnet build probe/drive -c Release -o bin/old "-p:Couch=$pwd\old\src" 2>&1 | sls "error|Warn|Elapsed" | select -First 8
 $edge='C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
 $keys='DRRRRRRRDDLLUUDDDDDLLLLLLLLL'
 foreach($sf in '1','1.5'){ foreach($v in 'old','new'){
@@ -14,7 +15,7 @@ foreach($sf in '1','1.5'){ foreach($v in 'old','new'){
 }}
 "===== plex"
 Invoke-WebRequest (Invoke-RestMethod https://plex.tv/api/downloads/6.json).computer.Windows.releases[0].url -OutFile plex.exe -UseBasicParsing
-7z x plex.exe -oplexapp -y | select -Last 3
+7z x plex.exe -oplexapp -y | sls "error|Warn|Elapsed" | select -First 8
 $exe=(Get-ChildItem plexapp -Recurse -Filter Plex.exe | select -First 1).FullName; "exe $exe"
 Get-ChildItem plexapp -Recurse -Filter 'Qt*Core.dll' | % { "$($_.Name) $($_.VersionInfo.FileVersion)" }
 foreach($sf in '1','1.5'){ foreach($v in 'old','new'){
