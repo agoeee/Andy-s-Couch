@@ -65,6 +65,13 @@ public static class SystemSettings
         return key?.GetValue(RunValue) is string;
     }
 
+    /// <summary>Points the start entry at this copy if the one it names is gone, such as after the exe was moved.</summary>
+    public static void RepairLaunchAtLogin(string exePath)
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(RunKey);
+        if (exePath.Length > 0 && key?.GetValue(RunValue) is string value && !File.Exists(value.Trim('"'))) SetLaunchAtLogin(true, exePath);
+    }
+
     public static bool IsTaskbarAutoHide()
     {
         var data = NewAppBarData();

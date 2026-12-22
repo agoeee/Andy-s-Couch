@@ -431,10 +431,6 @@ public static class AppWindows
         finally { Marshal.ReleaseComObject(store); }
     }
 
-    /// <summary>
-    /// The window is exactly the size of its monitor and has no frame. Size alone isn't enough: Edge reopens
-    /// a web app at its last size, which can be the whole monitor with the title bar still showing.
-    /// </summary>
     /// <summary>Lets the mouse click whatever is behind a window.</summary>
     public static void MakeClickThrough(IntPtr hwnd)
     {
@@ -478,6 +474,10 @@ public static class AppWindows
         Native.mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero); // and up
     }
 
+    /// <summary>
+    /// The window is exactly the size of its monitor and has no frame. Size alone isn't enough: Edge reopens
+    /// a web app at its last size, which can be the whole monitor with the title bar still showing.
+    /// </summary>
     static bool IsFullScreen(IntPtr hwnd) =>
         !IsIconic(hwnd) && !HasFrame(hwnd) && GetWindowRect(hwnd, out var r) && TryGetMonitorRect(hwnd, out var m) &&
         r.left == m.left && r.top == m.top && r.right == m.right && r.bottom == m.bottom;

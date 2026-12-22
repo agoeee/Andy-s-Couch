@@ -18,6 +18,9 @@ public sealed class Updater : IDisposable
     public const string AssetName = "AndysCouch.exe";
     readonly HttpClient _http;
 
+    /// <summary>How long a download may stand still. The client's own timeout stops counting once a download has begun.</summary>
+    public TimeSpan StallTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
     public Updater(HttpClient? http = null)
     {
         _http = http ?? new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
@@ -79,7 +82,14 @@ public sealed class Updater : IDisposable
             var buffer = new byte[81920];
             long done = 0;
             int read, lastPct = -1;
-            while ((read = await src.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+            using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            async Task<int> ReadAsync()
+            {
+                stall.CancelAfter(StallTimeout);
+                try { return await src.ReadAsync(buffer, stall.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new HttpRequestException("The download stopped."); }
+            }
+            while ((read = await ReadAsync().ConfigureAwait(false)) > 0)
             {
                 await dst.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
                 hash.AppendData(buffer, 0, read);

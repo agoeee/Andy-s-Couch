@@ -15,25 +15,7 @@ public sealed class NavModel
     public int Col { get; private set; } = -1;
     public bool HasSelection => Row >= 0 && Col >= 0;
 
-    public void SetRows(IReadOnlyList<int> lengths)
-    {
-        var oldRemembered = _remembered;
-        _lengths = lengths.ToArray();
-        _remembered = new int[_lengths.Length];
-        for (int i = 0; i < _lengths.Length; i++)
-            _remembered[i] = i < oldRemembered.Length ? Math.Clamp(oldRemembered[i], 0, Math.Max(0, _lengths[i] - 1)) : 0;
-
-        if (Row >= 0 && Row < _lengths.Length && _lengths[Row] > 0)
-        {
-            Col = Math.Clamp(Col, 0, _lengths[Row] - 1);
-            return;
-        }
-        var first = Array.FindIndex(_lengths, l => l > 0);
-        Row = first;
-        Col = first >= 0 ? _remembered[first] : -1;
-    }
-
-    /// <summary>For when it's known where every row and the selection should be now.</summary>
+    /// <summary>Sets how many tiles each row has, and where every row and the selection should be.</summary>
     public void SetRows(IReadOnlyList<int> lengths, IReadOnlyList<int> columns, int row)
     {
         _lengths = lengths.ToArray();

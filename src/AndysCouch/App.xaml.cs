@@ -65,13 +65,22 @@ public partial class App : Application
         base.OnExit(e);
     }
 
+    static readonly object LogLock = new();
+    const long MaxLogSize = 1 << 20;
+
+    /// <summary>Adds a problem to error.log. Can be called from any thread.</summary>
     public static void Log(Exception ex)
     {
         try
         {
-            Directory.CreateDirectory(ConfigStore.DefaultDataFolder);
-            File.AppendAllText(System.IO.Path.Combine(ConfigStore.DefaultDataFolder, "error.log"),
-                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex}\n\n");
+            lock (LogLock)
+            {
+                Directory.CreateDirectory(ConfigStore.DefaultDataFolder);
+                var log = System.IO.Path.Combine(ConfigStore.DefaultDataFolder, "error.log");
+                // Something that keeps going wrong mustn't fill the disk.
+                if (new FileInfo(log) is { Exists: true, Length: > MaxLogSize }) File.Move(log, log + ".old", overwrite: true);
+                File.AppendAllText(log, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex}\n\n");
+            }
         }
         catch { /* nothing else to do */ }
     }

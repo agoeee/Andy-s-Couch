@@ -24,7 +24,7 @@ public sealed class GamepadPoller : IDisposable
     public event Action<PadAction>? Action;
 
     /// <summary>False if XInput isn't available (very old Windows); other controllers, keyboard and mouse still work.</summary>
-    public bool Available { get; private set; } = true;
+    bool _xinputAvailable = true;
 
     readonly Func<PadState>? _extra;
     readonly Func<bool>? _extraConnected;
@@ -46,7 +46,7 @@ public sealed class GamepadPoller : IDisposable
         {
             var now = _clock.Elapsed;
             var combined = new PadState();
-            if (Available)
+            if (_xinputAvailable)
             {
                 try
                 {
@@ -54,7 +54,7 @@ public sealed class GamepadPoller : IDisposable
                 }
                 catch (DllNotFoundException)
                 {
-                    Available = false; // no XInput: other controllers still work
+                    _xinputAvailable = false; // no XInput: other controllers still work
                 }
             }
 
