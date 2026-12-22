@@ -23,6 +23,7 @@ public sealed class AppNavigator : IDisposable
     readonly HighlightWindow _highlight = new();
     readonly Dispatcher _ui = Dispatcher.CurrentDispatcher;
     volatile object? _target; // the app's window (a boxed IntPtr), or null when the arrows aren't ours
+    volatile object? _videoTarget; // the web app whose player should fill the screen, or null
     volatile bool _highlighting;
 
     // Only used on the worker thread.
@@ -30,6 +31,9 @@ public sealed class AppNavigator : IDisposable
     IntPtr _currentWindow;
     (int x, int y) _cursor;
     DateTime _playerUntil;
+    readonly PlayerFullScreen _fullScreen = new();
+    IntPtr _videoWindow;
+    DateTime _nextLook;
 
     /// <summary>Back did nothing in the app, so there's nowhere left to go back to.</summary>
     public event Action? NowhereBack;
@@ -48,6 +52,12 @@ public sealed class AppNavigator : IDisposable
         _keys.TryAdd((window, 0));
     }
 
+    /// <summary>The web app in front whose videos should fill the screen, or zero for none.</summary>
+    public void SetVideoTarget(IntPtr window)
+    {
+        if ((IntPtr)(_videoTarget ?? IntPtr.Zero) != window) _videoTarget = window == IntPtr.Zero ? null : window;
+    }
+
     /// <summary>Takes a key for the app in front. Called on the key hook's thread, so it only makes a note of it.</summary>
     public bool Take(int key)
     {
@@ -64,7 +74,11 @@ public sealed class AppNavigator : IDisposable
             try
             {
                 if (_keys.TryTake(out var press, 100)) Handle(press.window, press.key);
-                else if (_highlighting) Follow();
+                else
+                {
+                    if (_highlighting) Follow();
+                    FillScreen();
+                }
             }
             catch (InvalidOperationException) when (_keys.IsAddingCompleted) { return; }
             catch (Exception ex) when (ex is ElementNotAvailableException or System.Runtime.InteropServices.COMException or
@@ -88,17 +102,39 @@ public sealed class AppNavigator : IDisposable
         Move(window, key);
     }
 
+    /// <summary>
+    /// Presses F once a video has started, so its player covers the whole page, scroll bar included.
+    /// Only looks for a while after something was pressed: a video doesn't start by itself otherwise.
+    /// </summary>
+    void FillScreen()
+    {
+        if (_videoTarget is not IntPtr window || DateTime.UtcNow < _nextLook) return;
+        _nextLook = DateTime.UtcNow.AddSeconds(1);
+        if (AppWindows.Foreground() != window || AppWindows.SinceInput() > TimeSpan.FromMinutes(1)) return;
+        if (window != _videoWindow) { _fullScreen.Reset(); _videoWindow = window; }
+
+        var time = Stopwatch.StartNew();
+        var (items, playing, hasPlayer) = Find(window);
+        // On a big page looking takes a while, and an arrow pressed meanwhile has to wait for it.
+        _nextLook = DateTime.UtcNow.AddSeconds(Math.Max(1, time.Elapsed.TotalSeconds * 5));
+
+        bool canPress = playing && !IsTyping(needText: false) && AppWindows.Foreground() == window;
+        if (!_fullScreen.Look(playing, !hasPlayer && items.Count >= FewItems, canPress, items.Select(i => i.Name))) return;
+        Clear();
+        RemoteKeys.Press(RemoteKeys.F);
+    }
+
     void Move(IntPtr window, int key)
     {
         if (DateTime.UtcNow < _playerUntil) { RemoteKeys.Press(key); return; }
         if (key is RemoteKeys.Left or RemoteKeys.Right && IsTyping(needText: true)) { RemoteKeys.Press(key); return; }
 
         var bounds = AppWindows.Bounds(window);
-        var (items, playing) = Find(window);
+        var (items, playing, _) = Find(window);
         if (items.Count < FewItems && !playing && _current is null)
         {
             Thread.Sleep(400); // the first answer can come before the page has described itself
-            (items, playing) = Find(window);
+            (items, playing, _) = Find(window);
         }
         if (playing || items.Count < FewItems)
         {
@@ -177,12 +213,12 @@ public sealed class AppNavigator : IDisposable
     /// <summary>Enough about a page to tell whether it's still the same one.</summary>
     string Describe(IntPtr window)
     {
-        var (items, playing) = Find(window);
+        var (items, playing, _) = Find(window);
         return $"{playing}|{string.Join('|', items.Select(i => i.Name))}";
     }
 
-    /// <summary>Everything on screen that can be chosen, and whether a video player is showing.</summary>
-    static (List<Item> items, bool playing) Find(IntPtr window)
+    /// <summary>Everything on screen that can be chosen, and whether a video player is showing, or at least on the page (it may be scrolled away).</summary>
+    static (List<Item> items, bool playing, bool hasPlayer) Find(IntPtr window)
     {
         var bounds = AppWindows.Bounds(window);
         var request = new CacheRequest { AutomationElementMode = AutomationElementMode.Full };
@@ -200,19 +236,22 @@ public sealed class AppNavigator : IDisposable
                     new PropertyCondition(AutomationElement.IsEnabledProperty, true))));
 
         var items = new List<Item>();
-        bool playing = false;
+        bool playing = false, hasPlayer = false;
         foreach (AutomationElement e in found)
         {
-            if (e.Cached.IsOffscreen || ToRect(e.Cached.BoundingRectangle) is not { } r) continue;
+            if (ToRect(e.Cached.BoundingRectangle) is not { } r) continue;
             // A player's position bar is about as wide as the video. Volume controls are short.
             if (e.Cached.ControlType == ControlType.Slider)
             {
-                if (r.Width > bounds.Width * 0.5) playing = true;
+                if (r.Width <= bounds.Width * 0.5) continue;
+                hasPlayer = true;
+                if (!e.Cached.IsOffscreen) playing = true;
                 continue;
             }
+            if (e.Cached.IsOffscreen) continue;
             if (SpatialNav.IsTarget(r, bounds)) items.Add(new Item(e, r, e.Cached.Name));
         }
-        return (items, playing);
+        return (items, playing, hasPlayer);
     }
 
     /// <summary>Keeps the highlight on its item while the page moves, and drops it as soon as the mouse is used.</summary>
@@ -262,6 +301,7 @@ public sealed class AppNavigator : IDisposable
     public void Dispose()
     {
         _target = null;
+        _videoTarget = null;
         _highlighting = false;
         _keys.CompleteAdding();
         _highlight.Close();
