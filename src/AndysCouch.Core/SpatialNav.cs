@@ -62,15 +62,15 @@ public static class SpatialNav
             // Neighbours may overlap a little, but it has to be mostly past where we are.
             double size = sideways ? Math.Min(r.Width, from.Width) : Math.Min(r.Height, from.Height);
             if (ahead <= 0 || gap < -size * 0.4) return null;
-            gap = Math.Max(0, gap);
-
             if (sideways)
             {
                 double overlap = Math.Min(r.Bottom, from.Bottom) - Math.Max(r.Top, from.Top);
                 // Only just touching isn't the same row.
                 if (overlap < Math.Min(r.Height, from.Height) * 0.25) return null;
-                return gap + Math.Abs(r.CenterY - from.CenterY);
+                // A row can run on underneath the menu beside it: what overlaps isn't closer than what's next to us.
+                return Math.Abs(gap) + Math.Abs(r.CenterY - from.CenterY);
             }
+            gap = Math.Max(0, gap);
             double beside = Math.Max(0, Math.Max(r.Left - from.Right, from.Left - r.Right));
             // What's off to the side has to be all the way past, or it's level with us, and is a last choice.
             if (beside > 0 && (direction == NavDirection.Down ? r.Top < from.Bottom : r.Bottom > from.Top)) return null;
