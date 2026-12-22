@@ -46,7 +46,7 @@ Eq<string?>(null, BoxArtMatcher.FindBest("Wave Race - Blue Storm", art), "no mat
 
 // ---------- NavModel ----------
 var nav = new NavModel();
-nav.SetRows(new[] { 3, 0, 5, 2 });
+nav.SetRows(new[] { 3, 0, 5, 2 }, new int[4], 0);
 Eq((0, 0), (nav.Row, nav.Col), "start");
 nav.Move(NavDirection.Right); nav.Move(NavDirection.Right);
 Eq(false, nav.Move(NavDirection.Right), "right edge stops");
@@ -61,11 +61,11 @@ Eq((2, 3), (nav.Row, nav.Col), "down returns to remembered col");
 nav.Move(NavDirection.Down);
 Eq((3, 0), (nav.Row, nav.Col), "last row");
 Eq(false, nav.Move(NavDirection.Down), "bottom stops");
-nav.SetRows(new[] { 3, 0, 5, 1 });
+nav.SetRows(new[] { 3, 0, 5, 1 }, new[] { 2, 0, 3, 0 }, 3);
 Eq((3, 0), (nav.Row, nav.Col), "rows changed, keeps position");
-nav.SetRows(new[] { 0, 0 });
+nav.SetRows(new[] { 0, 0 }, new int[2], 0);
 Eq(false, nav.HasSelection, "empty screen");
-nav.SetRows(new[] { 0, 4 });
+nav.SetRows(new[] { 0, 4 }, new int[2], 0);
 Eq((1, 0), (nav.Row, nav.Col), "first non-empty row");
 Eq(true, nav.SetPosition(1, 3), "mouse hover sets position");
 Eq(false, nav.SetPosition(0, 0), "can't select empty row");
@@ -139,7 +139,7 @@ File.WriteAllText(Path.Combine(tmp, "dc", "Crazy Taxi (USA).CHD"), "");
 File.WriteAllText(Path.Combine(tmp, "dc", "notes.txt"), "");
 void Rom(string name, params (int at, byte[] data)[] parts)
 {
-    var file = Path.Combine(tmp, "roms", name);
+    var file = Path.Combine(tmp, "roms", name.Replace('\\', Path.DirectorySeparatorChar));
     Directory.CreateDirectory(Path.GetDirectoryName(file)!);
     using var f = File.Create(file);
     f.SetLength(0x9000);
@@ -253,6 +253,22 @@ using (var copying = new FileStream(Path.Combine(tmp, "roms", "Melee (USA).iso")
 }
 Eq(true, Titles(sharedCfg, "gamecube").Contains("Melee"), "and shows up when it's done");
 
+// Later scans reuse what they know about files that haven't changed, and notice the ones that have.
+var cache = new ScanCache();
+string[] Cached(string id) => RomScanner.Scan(sharedCfg, cache).Games[id].Select(g => g.DisplayTitle).ToArray();
+Rom("Swap.iso", (0x1C, gcDisc));
+foreach (var id in new[] { "gamecube", "wii", "genesis", "snes", "dreamcast" })
+{
+    var fresh = Titles(sharedCfg, id);
+    SeqEq(fresh, Cached(id), $"first cached scan: {id}");
+    SeqEq(fresh, Cached(id), $"second cached scan: {id}");
+}
+Rom("Swap.iso", (0x18, wiiDisc));
+File.SetLastWriteTimeUtc(Path.Combine(tmp, "roms", "Swap.iso"), DateTime.UtcNow.AddMinutes(1));
+Eq((false, true), (Cached("gamecube").Contains("Swap"), Cached("wii").Contains("Swap")), "a changed file is looked at again");
+File.Delete(Path.Combine(tmp, "roms", "Swap.iso"));
+Eq(false, Cached("wii").Contains("Swap"), "a removed file is gone");
+
 // Versions of the same game can be told apart, best one first.
 Rom(@"v\Contra (J).nes"); Rom(@"v\Contra (U) [a1].nes"); Rom(@"v\Contra (U) [!].nes"); Rom(@"v\Contra (U) (Prototype).nes");
 SeqEq(new[] { "USA", "USA, Prototype", "USA, a1", "Japan" }.Order(), RomScanner.Scan(sharedCfg).Games["nes"].Where(g => g.DisplayTitle == "Contra").Select(g => g.Version).Order(), "version notes");
@@ -348,6 +364,11 @@ var doubled = store.Load();
 SeqEq(new[] { "nes", "NES-2", "system" }, doubled.Systems.Take(3).Select(x => x.Id), "systems with the same ID, or none, stay apart");
 Eq(doubled.Systems.Count, RomScanner.Scan(doubled).Games.Count, "and can be scanned");
 SeqEq(new[] { "nes", "NES-2", "system" }, store.Load().Systems.Take(3).Select(x => x.Id), "and keep their IDs");
+File.WriteAllText(store.Path, "{ \"updateRepo\": null, \"pinnedApps\": [ { \"name\": null, \"match\": [ null, \"Plex\" ], \"url\": null } ], \"emulators\": [ { \"id\": \"dolphin\", \"exePath\": null, \"arguments\": null } ], \"systems\": [ { \"id\": \"nes\", \"name\": null, \"extensions\": [ null, \".nes\" ] } ] }");
+var nulls = store.Load();
+SeqEq(new[] { "Plex" }, nulls.PinnedApps[0].Match, "nulls in a list are left out");
+Eq(("", "", ""), (nulls.PinnedApps[0].Name, nulls.FindEmulator("dolphin")!.ExePath, nulls.Systems[0].Name), "null text becomes empty");
+Eq(nulls.Systems.Count, RomScanner.Scan(nulls).Games.Count, "and it can be scanned");
 using (File.Open(store.Path, FileMode.Open, FileAccess.Read, FileShare.None))
     Eq(true, Fails<IOException>(() => store.Load()), "settings that stay locked are reported, not replaced");
 bool Fails<TError>(Action a) where TError : Exception { try { a(); return false; } catch (TError) { return true; } }
@@ -523,6 +544,12 @@ Eq(true, Downloads(Convert.ToHexString(System.Security.Cryptography.SHA256.HashD
 File.Delete(exe + ".download");
 Eq((false, false), (Downloads(new string('0', 64)), File.Exists(exe + ".download")), "wrong checksum leaves nothing behind");
 Eq(false, Downloads(null), "no checksum");
+// A download that stops halfway gives up instead of waiting forever.
+using (var stuck = new Updater(new HttpClient(new StuckWeb())) { StallTimeout = TimeSpan.FromMilliseconds(200) })
+{
+    var attempt = stuck.DownloadAsync(new ReleaseInfo(9, "https://x/a.exe", 10, "00"), exe, null);
+    Eq(true, Task.WhenAny(attempt, Task.Delay(5000)).GetAwaiter().GetResult() == attempt && attempt.Exception?.InnerException is HttpRequestException, "stalled download ends");
+}
 // A failed swap puts the original back.
 File.WriteAllText(exe, "current");
 try { Updater.Swap(exe, Path.Combine(upd, "missing.download")); } catch (FileNotFoundException) { }
@@ -587,6 +614,11 @@ using (var service = new BoxArtService(artDir, new HttpClient(new FakeWeb(url =>
     Eq(saved, service.FindLocalArt(cube, pikmin), "and found");
     SeqEq(png, File.ReadAllBytes(saved), "with the picture in it");
     Eq<string?>(null, service.FindLocalArt(cube, lost), "anything else isn't saved");
+    // A list of names that was cut off while it was being saved is fetched again.
+    File.Delete(saved);
+    File.WriteAllText(Path.Combine(artDir, "GC.names.json"), "[\"Pikmin (U");
+    Eq(1, service.DownloadMissingAsync(cube, new[] { pikmin }, null, default).GetAwaiter().GetResult(), "broken list of names replaced");
+    Eq(0, Directory.GetFiles(service.ArtFolder(cube), "*.part").Length, "no unfinished files left");
 }
 Directory.Delete(artDir, true);
 
@@ -618,4 +650,20 @@ sealed class FakeWeb(Func<string, byte[]> answer) : HttpMessageHandler
 {
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
         Task.FromResult(new HttpResponseMessage { Content = new ByteArrayContent(answer(request.RequestUri!.AbsoluteUri)) });
+}
+
+/// <summary>Starts to answer and then goes quiet.</summary>
+sealed class StuckWeb : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+        Task.FromResult(new HttpResponseMessage { Content = new StreamContent(new Silence()) });
+
+    sealed class Silence : MemoryStream
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            return 0;
+        }
+    }
 }

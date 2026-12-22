@@ -28,6 +28,10 @@ public sealed class RawInputGamepads : IDisposable
     readonly Dictionary<IntPtr, Device> _devices = new();
     IntPtr _buffer = IntPtr.Zero;
     int _bufferSize;
+    // Reused for every report: a controller can send a thousand a second.
+    byte[] _report = [];
+    readonly ushort[] _usages = new ushort[64];
+    readonly List<int> _buttons = new();
 
     sealed class Device
     {
@@ -112,7 +116,8 @@ public sealed class RawInputGamepads : IDisposable
         int count = Marshal.ReadInt32(_buffer, (int)headerSize + 4);
         if (sizeHid <= 0 || count <= 0) return;
 
-        var report = new byte[sizeHid];
+        if (_report.Length != sizeHid) _report = new byte[sizeHid];
+        var report = _report;
         int dataStart = (int)headerSize + 8;
         PadState? latest = null;
         for (int i = 0; i < count; i++)
@@ -169,11 +174,10 @@ public sealed class RawInputGamepads : IDisposable
 
     PadState? ParseGeneric(Device d, byte[] report)
     {
-        var usages = new ushort[64];
-        uint length = (uint)usages.Length;
-        var buttons = new List<int>();
-        if (HidP_GetUsages(HidP_Input, 0x09, 0, usages, ref length, d.Preparsed, report, (uint)report.Length) == HIDP_STATUS_SUCCESS)
-            for (int i = 0; i < length; i++) buttons.Add(usages[i]);
+        uint length = (uint)_usages.Length;
+        _buttons.Clear();
+        if (HidP_GetUsages(HidP_Input, 0x09, 0, _usages, ref length, d.Preparsed, report, (uint)report.Length) == HIDP_STATUS_SUCCESS)
+            for (int i = 0; i < length; i++) _buttons.Add(_usages[i]);
         else
             return null; // not an input report for this collection
 
@@ -184,7 +188,7 @@ public sealed class RawInputGamepads : IDisposable
             if (v >= 0 && v <= 7 && (int)hv <= d.Hat.Max) hat = v;
         }
 
-        return HidPadParser.FromGeneric(buttons, hat, Axis(d, d.X, 0x30, report), Axis(d, d.Y, 0x31, report));
+        return HidPadParser.FromGeneric(_buttons, hat, Axis(d, d.X, 0x30, report), Axis(d, d.Y, 0x31, report));
     }
 
     static double? Axis(Device d, AxisInfo? a, ushort usage, byte[] report)

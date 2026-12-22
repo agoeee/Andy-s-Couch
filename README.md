@@ -95,7 +95,7 @@ When you quit an app or game normally, Andy's Couch comes back to the front by i
 
 - **Dolphin** starts with `-b -C Dolphin.Interface.ConfirmStop=False -C Dolphin.Display.Fullscreen=True -C Graphics.Settings.BorderlessFullscreen=True -e "<game>"`. It opens straight into the game in borderless full screen and closes when the game stops. (Dolphin's normal full screen can lock up when a game is minimized, and hides the in-app menu.)
 - **Redream** starts with `--mode="borderless fullscreen" "<game>"`. The couch makes its window one pixel taller than the screen, because at the exact size Windows stutters whenever something shows over it.
-- **RetroArch** starts with `-f -L "<core>" "<game>"`. A core is the part of RetroArch that runs one console, and RetroArch comes without any. The first time you open a game, the couch downloads the one it needs (1 to 3 MB) from `buildbot.libretro.com`, the same place RetroArch's own Core Downloader uses, into RetroArch's `cores` folder. It uses `nestopia` for NES, `snes9x` for SNES, `genesis_plus_gx` for Genesis `mupen64plus_next` for Nintendo 64, `gambatte` for Game Boy and Game Boy Color, and `mgba` for Game Boy Advance. Genesis's core also runs Master System and Game Gear. To use another one, change `core` in the settings file.
+- **RetroArch** starts with `-f -L "<core>" "<game>"`. A core is the part of RetroArch that runs one console, and RetroArch comes without any. The first time you open a game, the couch downloads the one it needs (1 to 3 MB) from `buildbot.libretro.com`, the same place RetroArch's own Core Downloader uses, into RetroArch's `cores` folder. It uses `nestopia` for NES, `snes9x` for SNES, `genesis_plus_gx` for Genesis, `mupen64plus_next` for Nintendo 64, `gambatte` for Game Boy and Game Boy Color, and `mgba` for Game Boy Advance. Genesis's core also runs Master System and Game Gear. To use another one, change `core` in the settings file.
 - Each has a tile in the **Emulators** row that opens them without a game, to set up controllers and graphics.
 - File types: `.iso` `.gcm` `.rvz` `.wia` `.ciso` `.gcz` `.tgc` `.wbfs` `.wad` for Dolphin; `.gdi` `.cue` `.cdi` `.chd` for Redream; `.nes` `.unf` `.unif` `.sfc` `.smc` `.md` `.gen` `.smd` `.bin` `.z64` `.n64` `.v64` `.gb` `.gbc` `.gba` `.sms` `.gg` for RetroArch, also inside a `.zip`. Other games in a `.zip`, and anything in a `.7z` or `.rar`, need to be unpacked first; the couch says so when it finds one.
 - When you have several versions of a game, the line under its title says which one is selected, such as "USA, Beta". The finished American version comes first.
@@ -131,7 +131,7 @@ For PCSX2:
 - PCSX2 can't open `.cue` files. Games that came on a CD start from their `.bin`, so keep `.bin` in `extensions`. The couch only lists the ones that really are PlayStation 2 discs, not BIOS files or music tracks.
 - Keep the `id` as `ps2`. The couch looks inside disc images to recognise PlayStation 2 and Xbox (`xbox`) games, so they don't end up with each other or with another system. Other systems you add get every `.iso` in the shared folder that isn't recognised, unless they have a `romFolder` of their own.
 
-Box art is cached in `%AppData%\AndysCouch\art`. If something goes wrong, details are written to `%AppData%\AndysCouch\error.log`.
+Box art is cached in `%AppData%\AndysCouch\art`. If something goes wrong, details are written to `%AppData%\AndysCouch\error.log` (the one before it is `error.log.old`).
 
 ## How it's put together
 

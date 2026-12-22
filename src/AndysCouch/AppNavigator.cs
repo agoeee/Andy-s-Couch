@@ -69,7 +69,7 @@ public sealed class AppNavigator : IDisposable
 
     void Work()
     {
-        while (true)
+        while (!_keys.IsAddingCompleted)
         {
             try
             {
@@ -80,7 +80,6 @@ public sealed class AppNavigator : IDisposable
                     FillScreen();
                 }
             }
-            catch (InvalidOperationException) when (_keys.IsAddingCompleted) { return; }
             catch (Exception ex) when (ex is ElementNotAvailableException or System.Runtime.InteropServices.COMException or
                 InvalidOperationException or TimeoutException or ArgumentException)
             {

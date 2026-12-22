@@ -56,7 +56,6 @@ public sealed class TileVm : Observable
         }
     }
 
-    public PinnedApp? Pin { get; init; }
     public RomEntry? Rom { get; init; }
     public GameSystem? System { get; init; }
 

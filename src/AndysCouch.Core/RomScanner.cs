@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO.Compression;
 
 namespace AndysCouch.Core;
@@ -10,14 +11,36 @@ public sealed record RomEntry(string Path, string SourceName, string DisplayTitl
 /// <param name="Unfinished">Some files are still being copied or downloaded, so it's worth looking again soon.</param>
 public sealed record ScanResult(Dictionary<string, List<RomEntry>> Games, List<string> Packed, bool Unfinished);
 
+/// <summary>
+/// Remembers what was found inside files, so looking again only opens the ones that are new or have changed.
+/// Belongs to one configuration, because the answers depend on its file types.
+/// </summary>
+public sealed class ScanCache
+{
+    readonly ConcurrentDictionary<(string path, string question), (long size, DateTime written, object answer)> _answers = new();
+
+    /// <summary>The answer from last time, or a new one. A null answer isn't kept: the file may only have been unreadable for a moment.</summary>
+    internal T Get<T>(string path, string question, Func<string, T> look)
+    {
+        var info = new FileInfo(path);
+        var (size, written) = (info.Length, info.LastWriteTimeUtc);
+        if (_answers.TryGetValue((path, question), out var known) && known.size == size && known.written == written) return (T)known.answer;
+        var answer = look(path);
+        if (answer is not null) _answers[(path, question)] = (size, written, answer);
+        return answer;
+    }
+}
+
 public static class RomScanner
 {
     /// <summary>
     /// Finds the games for every system. Everything in the shared ROMs folder goes to the system it's for, judged
     /// by what's in the file. A system can also have a folder of its own.
     /// </summary>
-    public static ScanResult Scan(AppConfig config)
+    /// <param name="cache">Pass the same one each time to make later scans quick.</param>
+    public static ScanResult Scan(AppConfig config, ScanCache? cache = null)
     {
+        cache ??= new();
         var ownFolders = config.Systems.Select(s => s.RomFolder).Where(f => !string.IsNullOrWhiteSpace(f))
             .Select(f => Path.TrimEndingDirectorySeparator(f) + Path.DirectorySeparatorChar).ToList();
         var types = config.Systems.ToDictionary(s => s.Id, s => s.Extensions.Select(NormalizeExt).ToHashSet(StringComparer.OrdinalIgnoreCase));
@@ -53,14 +76,14 @@ public static class RomScanner
                 if (archive)
                 {
                     bool zip = type.Equals(".zip", StringComparison.OrdinalIgnoreCase);
-                    var inside = zip ? TypesInZip(file, all) : null;
+                    var inside = zip ? cache.Get(file, "zip", f => TypesInZip(f, all)) : null;
                     if (inside is { Count: 0 }) return; // no game
                     if (inside is null || !zippable.Contains(inside[0])) { packed.Add(file); return; }
                     type = inside[0];
                 }
-                else if (type.Equals(".md", StringComparison.OrdinalIgnoreCase) && IsText(file)) return;
+                else if (type.Equals(".md", StringComparison.OrdinalIgnoreCase) && cache.Get(file, "text", IsText)) return;
 
-                var console = !archive && discs.Contains(type) ? DiscIdentifier.Identify(file) : null;
+                var console = !archive && discs.Contains(type) ? cache.Get(file, "console", DiscIdentifier.Identify) : null;
                 // Without a system called "ps2", the games may be for one that was added under another name.
                 if (console == DiscIdentifier.PlayStation2 && !hasPs2 && owner is null) console = null;
                 foreach (var system in owner is null ? config.Systems : [owner])
@@ -80,7 +103,7 @@ public static class RomScanner
                         if (bin || (owner is null && type.ToLowerInvariant() is (".iso" or ".img" or ".mdf"))) continue;
                     }
                     if (!archive && system.Id.Equals("genesis", StringComparison.OrdinalIgnoreCase) &&
-                        type.Equals(".bin", StringComparison.OrdinalIgnoreCase) && !DiscIdentifier.IsGenesisCartridge(file)) continue;
+                        type.Equals(".bin", StringComparison.OrdinalIgnoreCase) && !cache.Get(file, "cartridge", DiscIdentifier.IsGenesisCartridge)) continue;
                     found[system.Id].Add(file);
                 }
             }

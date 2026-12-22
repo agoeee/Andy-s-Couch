@@ -59,6 +59,7 @@ public partial class MainWindow : Window
     /// <summary>Longer than any splash screen takes to hand over to the real window.</summary>
     static readonly TimeSpan HiddenTooLong = TimeSpan.FromSeconds(5);
     ScanResult _scan = new(new(), new(), false);
+    readonly ScanCache _scanCache = new();
     List<AppEntry> _installed = new();
     int _loadGeneration;
     /// <summary>The first app list, started before the window exists because it's the slowest part of starting up.</summary>
@@ -79,6 +80,7 @@ public partial class MainWindow : Window
     /// <summary>An app whose window just closed by itself, in case it's only being replaced by a new one.</summary>
     LaunchSession? _justClosed;
     DateTime _justClosedAt;
+    DateTime _nextLateLook;
 
     readonly List<SettingsItem> _settings = new();
     int _settingsIndex;
@@ -106,7 +108,10 @@ public partial class MainWindow : Window
         if (!GlobalHotkey.RegisterRemoteHome(_hwnd, RemoteHomeHotkeyId))
             Debug.WriteLine("A remote's Home button is already used by another app.");
 
+        SystemSettings.RepairLaunchAtLogin(Environment.ProcessPath ?? "");
+        // Both can also be changed in Windows itself.
         _config.LaunchAtLogin = SystemSettings.IsLaunchAtLogin();
+        _config.AutoHideTaskbar = SystemSettings.IsTaskbarAutoHide();
 
         // PlayStation, Switch Pro and other non-Xbox controllers (Bluetooth or USB).
         _rawPads = new RawInputGamepads();
@@ -224,7 +229,7 @@ public partial class MainWindow : Window
             try
             {
                 _gameFolders.Watch(_config.Systems.Select(s => s.RomFolder).Append(_config.RomFolder).Where(f => f.Length > 0));
-                return RomScanner.Scan(_config);
+                return RomScanner.Scan(_config, _scanCache);
             }
             catch (Exception ex)
             {
@@ -286,7 +291,7 @@ public partial class MainWindow : Window
                 Subtitle = match is null ? "Not installed. Select it to get it from the Microsoft Store." : "Streaming",
                 Width = 288, Height = 162,
                 Accent = ParseColor(pin.Color),
-                App = match, Pin = pin,
+                App = match,
                 // Websites have no Windows icon, so App.xaml can hold a drawing for them.
                 Icon = match is { IsWebsite: true } ? TryFindResource("Icon:" + pin.Name) as ImageSource : null,
                 PicturesNeeded = LoadAppPictures,
@@ -1076,7 +1081,7 @@ public partial class MainWindow : Window
     {
         if (s.Window != IntPtr.Zero) return AppWindows.Exists(s.Window);
         try { return s.Process is { HasExited: false }; }
-        catch (InvalidOperationException) { return false; }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { return false; }
     }
 
     /// <summary>An emulator is being played, also while the hidden menu shows over it (that never takes focus).</summary>
@@ -1131,6 +1136,7 @@ public partial class MainWindow : Window
         if (s is null || s.Window == IntPtr.Zero)
         {
             if (s is null && _overlay is { IsOpen: true }) _overlay.HideMenu();
+            if (s is not null) LookForLateWindow(s);
             return;
         }
 
@@ -1173,6 +1179,18 @@ public partial class MainWindow : Window
             if (_overlay.IsOpen) _overlay.NoteMouseActivity();
             else _overlay.ShowFor(s.Title, s.IsGame, sticky: false);
         }
+    }
+
+    /// <summary>An app can take longer to open than the couch waits for it. Once its window is there, carry on as usual.</summary>
+    void LookForLateWindow(LaunchSession s)
+    {
+        if (_launching || s.Target is null || DateTime.UtcNow < _nextLateLook) return;
+        _nextLateLook = DateTime.UtcNow.AddSeconds(1);
+        var window = AppWindows.Find(s.Target);
+        if (window == IntPtr.Zero) return;
+        s.Window = window;
+        s.Process ??= AppWindows.TryGetProcess(AppWindows.GetAppProcessId(window));
+        if (!IsCouchInFront()) _ = PresentSessionAsync(s);
     }
 
     /// <summary>
@@ -1285,7 +1303,13 @@ public partial class MainWindow : Window
         _settings.Add(new SettingsItem
         {
             Label = "Rescan games and apps",
-            Invoke = async () => { CloseSettings(); ShowToast(await RescanAsync()); },
+            Invoke = async () =>
+            {
+                CloseSettings();
+                var found = await RescanAsync();
+                LookForArtAgain(); // a cover may have been put next to a game
+                ShowToast(found);
+            },
         });
 
         _settings.Add(Toggle("Show the All apps row", () => _config.ShowAllApps, v => _config.ShowAllApps = v, reload: true));
@@ -1549,6 +1573,7 @@ public partial class MainWindow : Window
         if (_busy) return;
         _busy = true;
         int total = 0;
+        var failed = new List<string>();
         try
         {
             foreach (var system in _config.Systems)
@@ -1556,20 +1581,33 @@ public partial class MainWindow : Window
                 if (!_scan.Games.TryGetValue(system.Id, out var roms) || roms.Count == 0) continue;
                 item.Value = $"{system.Name}: looking up names…";
                 var progress = new Progress<(int done, int total)>(p => item.Value = $"{system.Name}: {p.done} of {p.total}");
-                total += await _boxArt.DownloadMissingAsync(system, roms, progress, CancellationToken.None);
+                try { total += await _boxArt.DownloadMissingAsync(system, roms, progress, CancellationToken.None); }
+                catch (Exception ex) when (ex is TaskCanceledException or System.Net.Http.HttpRequestException { StatusCode: null })
+                {
+                    App.Log(ex);
+                    item.Value = "Couldn't reach GitHub. Check the internet connection.";
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    // One system's collection being unavailable says nothing about the others.
+                    App.Log(ex);
+                    failed.Add(system.Name);
+                }
             }
-            item.Value = total == 0 ? "No new box art found" : $"Added box art for {total} games";
-        }
-        catch (Exception ex)
-        {
-            App.Log(ex);
-            item.Value = "Couldn't reach GitHub. Check the internet connection.";
+            var added = total == 0 ? "No new box art found" : $"Added box art for {total} games";
+            item.Value = failed.Count == 0 ? added : $"{added}. Couldn't get it for {string.Join(", ", failed)}";
         }
         finally
         {
             _busy = false;
+            if (total > 0) LookForArtAgain();
         }
-        if (total == 0) return;
+    }
+
+    /// <summary>Looks once more for the box art of every game that has none.</summary>
+    void LookForArtAgain()
+    {
         foreach (var t in _rows.SelectMany(r => r.Tiles).Where(t => t.Kind == TileKind.Game && !_withArt.Contains(t))) t.ResetArt();
         if (_focused is not null) UpdateHero(_focused);
     }

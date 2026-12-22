@@ -147,6 +147,7 @@ public sealed class AppConfig
         PinnedApps.RemoveAll(p => p is null);
         Emulators.RemoveAll(e => e is null);
         Systems.RemoveAll(s => s is null);
+        FillMissingText();
         GiveSystemsTheirOwnIds();
         if (PinnedApps.Count == 0) PinnedApps.AddRange(d.PinnedApps);
         else
@@ -163,9 +164,7 @@ public sealed class AppConfig
         foreach (var s in d.Systems)
             if (!Systems.Any(x => string.Equals(x.Id, s.Id, StringComparison.OrdinalIgnoreCase)))
                 Systems.Add(s);
-        foreach (var p in PinnedApps) { p.Match ??= new(); p.Exclude ??= new(); if (p.Match.Count == 0) p.Match.Add(p.Name); }
-        foreach (var s in Systems) { s.Extensions ??= new(); s.RomFolder ??= ""; s.Core ??= ""; }
-        RomFolder ??= "";
+        foreach (var p in PinnedApps) if (p.Match.Count == 0) p.Match.Add(p.Name);
         if (GamesVersion < 1) ShareOneRomFolder(d);
         if (GamesVersion < 2)
         {
@@ -173,6 +172,28 @@ public sealed class AppConfig
             if (!genesis.Extensions.Contains(".bin", StringComparer.OrdinalIgnoreCase)) genesis.Extensions.Add(".bin");
         }
         GamesVersion = CurrentGamesVersion;
+    }
+
+    /// <summary>A hand-edited file can say null where text or a list belongs, which would stop the couch from starting.</summary>
+    void FillMissingText()
+    {
+        RomFolder ??= "";
+        UpdateRepo ??= "";
+        foreach (var p in PinnedApps)
+        {
+            (p.Name, p.Url, p.Color) = (p.Name ?? "", p.Url ?? "", p.Color ?? "");
+            (p.Match, p.Exclude) = (WithoutNulls(p.Match), WithoutNulls(p.Exclude));
+        }
+        foreach (var e in Emulators)
+            (e.Id, e.Name, e.ExePath, e.Arguments) = (e.Id ?? "", e.Name ?? "", e.ExePath ?? "", e.Arguments ?? "");
+        foreach (var s in Systems)
+        {
+            (s.Id, s.Name, s.Emulator, s.Core) = (s.Id ?? "", s.Name ?? "", s.Emulator ?? "", s.Core ?? "");
+            (s.RomFolder, s.LibretroRepo, s.Color) = (s.RomFolder ?? "", s.LibretroRepo ?? "", s.Color ?? "");
+            s.Extensions = WithoutNulls(s.Extensions);
+        }
+
+        static List<string> WithoutNulls(List<string>? list) => list?.Where(x => x is not null).ToList() ?? new();
     }
 
     /// <summary>

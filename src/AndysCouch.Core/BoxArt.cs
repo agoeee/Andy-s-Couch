@@ -173,11 +173,14 @@ public sealed class BoxArtService : IDisposable
                     if (await GetCoverAsync(system.LibretroRepo, match, token).ConfigureAwait(false) is { } bytes)
                     {
                         var dest = Path.Combine(ArtFolder(system), SafeFileName(rom.SourceName) + ".png");
-                        await File.WriteAllBytesAsync(dest, bytes, token).ConfigureAwait(false);
+                        // Written under another name first, so a couch closed halfway leaves no broken picture behind.
+                        await File.WriteAllBytesAsync(dest + ".part", bytes, token).ConfigureAwait(false);
+                        File.Move(dest + ".part", dest, overwrite: true);
                         Interlocked.Increment(ref found);
                     }
                 }
                 catch (HttpRequestException) { /* skip this one */ }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested) { /* it took too long: skip this one too */ }
             }
             progress?.Report((Interlocked.Increment(ref done), missing.Count));
         }).ConfigureAwait(false);
@@ -190,8 +193,12 @@ public sealed class BoxArtService : IDisposable
         var cacheFile = Path.Combine(_cacheRoot, $"{repo}.names.json");
         if (File.Exists(cacheFile) && DateTime.UtcNow - File.GetLastWriteTimeUtc(cacheFile) < TimeSpan.FromDays(7))
         {
-            var cached = JsonSerializer.Deserialize<List<string>>(await File.ReadAllTextAsync(cacheFile, ct).ConfigureAwait(false));
-            if (cached is { Count: > 0 }) return new HashSet<string>(cached);
+            try
+            {
+                var cached = JsonSerializer.Deserialize<List<string>>(await File.ReadAllTextAsync(cacheFile, ct).ConfigureAwait(false));
+                if (cached is { Count: > 0 }) return new HashSet<string>(cached);
+            }
+            catch (JsonException) { /* cut off while it was being saved: get it again */ }
         }
 
         // Read the repo's top folder to find Named_Boxarts, then list only that folder.
