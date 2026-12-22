@@ -77,14 +77,15 @@ public static class SpatialNav
     }
 
     /// <summary>
-    /// Something bigger to the side of a small button that has nothing exactly level with it, such as the posters beside
-    /// a menu whose lines fall between two rows. Or -1.
+    /// Where to go when nothing is level: from a small line in a menu to the posters beside it, if they're about as high,
+    /// and from the start of a row back to the menu, however far up that is. Or -1.
     /// </summary>
     public static int Beside(IReadOnlyList<ScreenRect> items, ScreenRect from, NavDirection direction) => Best(items, r =>
     {
         double gap = direction == NavDirection.Right ? r.Left - from.Right : from.Left - r.Right;
         double apart = Math.Max(r.Top - from.Bottom, from.Top - r.Bottom);
-        return gap < 0 || from.Height > r.Height * 0.5 || apart > from.Height * 2 ? null : gap + Math.Max(0, apart) * 2;
+        if (gap < 0 || (direction == NavDirection.Right && (from.Height > r.Height * 0.5 || apart > from.Height * 2))) return null;
+        return gap + Math.Max(0, apart) * 2;
     });
 
     static int Best(IReadOnlyList<ScreenRect> items, Func<ScreenRect, double?> cost)

@@ -47,18 +47,17 @@ public static class PageLayout
         name.Contains("seek", StringComparison.OrdinalIgnoreCase) || max >= 600;
 
     /// <summary>
-    /// How an app's own idea of positions differs from the screen's. With display scaling, some apps report everything
-    /// too large and too far out. The page itself fills the window, so its reported size gives that away.
+    /// How an app's own idea of positions differs from the screen's. With display scaling at 150%, Plex reports everything
+    /// half as big again, and as far out. The page itself fills the window, so its reported size gives that away.
     /// </summary>
     /// <param name="page">Where the app says its page is, or null if it has none.</param>
+    /// <param name="window">The inside of the window, without a title bar.</param>
     public static PageScale ScaleOf(ScreenRect? page, ScreenRect window)
     {
         if (page is not { Width: > 0, Height: > 0 } p || window.Width <= 0 || window.Height <= 0) return PageScale.None;
         double x = p.Width / window.Width, y = p.Height / window.Height;
         // Both ways by the same amount, and one that display scaling could cause: anything else is just a smaller page.
-        if (Math.Abs(x / y - 1) > 0.02 || Math.Abs(x - 1) < 0.04 || x is < 0.24 or > 4.1) return PageScale.None;
-        // A page that is smaller but still inside the window may really be there.
-        if (x < 1 && Math.Abs(p.Left - window.Left) + Math.Abs(p.Top - window.Top) > 2) return PageScale.None;
+        if (Math.Abs(x / y - 1) > 0.02 || x is < 1.04 or > 5.1) return PageScale.None;
         return new PageScale(x, p.Left, p.Top, window.Left, window.Top);
     }
 
@@ -84,7 +83,7 @@ public static class PageLayout
         foreach (int p in kept)
         {
             var poster = items[p].Rect;
-            if (p == i || items[p].Kind != PageItemKind.Link || poster.Width > window.Width * 0.3 || poster.Height < r.Height * 3) continue;
+            if (p == i || items[p].Kind == PageItemKind.Area || poster.Width > window.Width * 0.3 || poster.Height < r.Height * 3) continue;
             if (Math.Abs(r.Left - poster.Left) > poster.Width * 0.1 || r.Right > poster.Right + poster.Width * 0.1) continue;
             // Lines follow each other closely. A heading further down belongs to the next row.
             double bottom = poster.Bottom;
