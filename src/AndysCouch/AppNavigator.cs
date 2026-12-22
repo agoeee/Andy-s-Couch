@@ -194,11 +194,16 @@ public sealed class AppNavigator : IDisposable
     bool BringIntoView(Item item, ScreenRect window)
     {
         Focus(item);
-        for (int i = 0; i < 10; i++)
+        var at = item.Element.Current.BoundingRectangle;
+        // Half a second to start moving, and longer while it's on its way: some pages glide there slowly.
+        for (int i = 0, still = 0; i < 40 && still < 10; i++)
         {
             Thread.Sleep(50);
             if (BoundsNow(item, out _) is { } r && SpatialNav.IsTarget(r, window)) return true;
             if (i == 3 && item.Element.TryGetCurrentPattern(ScrollItemPattern.Pattern, out var scroll)) ((ScrollItemPattern)scroll).ScrollIntoView();
+            var now = item.Element.Current.BoundingRectangle;
+            still = now == at ? still + 1 : 0;
+            at = now;
         }
         if (_current is not null) Focus(_current);
         return false;

@@ -83,7 +83,7 @@ public static class PageLayout
         foreach (int p in kept)
         {
             var poster = items[p].Rect;
-            if (p == i || items[p].Kind == PageItemKind.Area || poster.Width > window.Width * 0.3 || poster.Height < r.Height * 3) continue;
+            if (p == i || items[p].Kind == PageItemKind.Area || poster.Width > window.Width * 0.45 || poster.Height < r.Height * 3) continue;
             if (Math.Abs(r.Left - poster.Left) > poster.Width * 0.1 || r.Right > poster.Right + poster.Width * 0.1) continue;
             // Lines follow each other closely. A heading further down belongs to the next row.
             double bottom = poster.Bottom;
