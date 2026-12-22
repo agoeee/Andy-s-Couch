@@ -601,6 +601,10 @@ Eq(-1, SpatialNav.Beside(profiles, profiles[3], NavDirection.Right), "a poster d
 Eq(At(1800, 500, 120, 190), At(1800, 500, 340, 190).Within(screen), "the box stays inside the app");
 Eq<ScreenRect?>(null, At(2000, 500, 340, 190).Within(screen), "or isn't drawn");
 
+// Up and down stay on the page, although a line of the menu beside it is closer.
+var withMenu = new[] { At(12, 423, 276, 56), At(12, 479, 276, 56), At(330, 538, 201, 35) };
+Eq(2, SpatialNav.Next(withMenu, At(331, 145, 195, 293), NavDirection.Down), "down to the next heading");
+
 // ---------- PageLayout ----------
 // Plex's home page: a menu down the side, rows of posters that scroll sideways, titles under the posters.
 var link = PageItemKind.Link; var control = PageItemKind.Control; var area = PageItemKind.Area;

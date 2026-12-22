@@ -72,7 +72,9 @@ public static class SpatialNav
                 return gap + Math.Abs(r.CenterY - from.CenterY);
             }
             double beside = Math.Max(0, Math.Max(r.Left - from.Right, from.Left - r.Right));
-            return gap * 2 + beside * 2 + Math.Abs(r.CenterX - from.CenterX) * 0.2;
+            // What's off to the side has to be all the way past, or it's level with us, and is a last choice.
+            if (beside > 0 && (direction == NavDirection.Down ? r.Top < from.Bottom : r.Bottom > from.Top)) return null;
+            return gap * 2 + beside * 4 + Math.Abs(r.CenterX - from.CenterX) * 0.2;
         });
     }
 
