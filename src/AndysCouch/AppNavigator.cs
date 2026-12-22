@@ -161,15 +161,19 @@ public sealed class AppNavigator : IDisposable
             RemoteKeys.Up => NavDirection.Up, RemoteKeys.Down => NavDirection.Down,
             RemoteKeys.Left => NavDirection.Left, _ => NavDirection.Right,
         };
+        if (!start)
+        {
+            // The next one in a row, or the next row, may have to be scrolled to first.
+            var all = items.Concat(beyond.Where(i => IsNear(i.Bounds, from!.Value, bounds))).ToList();
+            int closest = SpatialNav.Next(all.Select(i => i.Bounds).ToList(), from!.Value, direction);
+            if (closest >= items.Count && BringIntoView(all[closest], bounds)) { Select(all[closest], bounds); return; }
+        }
         int next = start ? SpatialNav.First(rects, bounds) : SpatialNav.Next(rects, from!.Value, direction);
 
         if (next < 0)
         {
             if (start) return;
-            // More of the same row, or the next one, that has to be scrolled to first.
-            int far = SpatialNav.Next(beyond.Select(i => i.Bounds).ToList(), from!.Value, direction);
-            if (far >= 0 && IsNear(beyond[far].Bounds, from.Value, bounds) && BringIntoView(beyond[far], bounds)) { Select(beyond[far], bounds); return; }
-            if (direction is NavDirection.Left or NavDirection.Right && SpatialNav.Beside(rects, from.Value, direction) is var beside and >= 0)
+            if (direction is NavDirection.Left or NavDirection.Right && SpatialNav.Beside(rects, from!.Value, direction) is var beside and >= 0)
             {
                 Select(items[beside], bounds);
                 return;
@@ -280,11 +284,14 @@ public sealed class AppNavigator : IDisposable
                     new PropertyCondition(AutomationElement.IsKeyboardFocusableProperty, true),
                     new PropertyCondition(AutomationElement.IsEnabledProperty, true))));
 
+        // Plex calls its page "custom" instead of a document, so that has to start where the window does.
+        var inside = AppWindows.ClientBounds(window);
         ScreenRect? page = null;
         foreach (AutomationElement e in found)
-            if (e.Cached.ControlType == ControlType.Document && ToRect(e.Cached.BoundingRectangle) is { } d &&
+            if ((e.Cached.ControlType == ControlType.Document || e.Cached.ControlType == ControlType.Custom) &&
+                ToRect(e.Cached.BoundingRectangle) is { } d && Math.Abs(d.Left - inside.Left) + Math.Abs(d.Top - inside.Top) <= 4 &&
                 (page is not { } p || d.Width * d.Height > p.Width * p.Height)) page = d;
-        _scale = PageLayout.ScaleOf(page, bounds);
+        _scale = PageLayout.ScaleOf(page, inside);
 
         var elements = new List<AutomationElement>();
         var described = new List<PageItem>();

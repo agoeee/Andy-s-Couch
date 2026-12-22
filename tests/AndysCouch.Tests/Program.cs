@@ -596,6 +596,7 @@ Eq(false, SpatialNav.IsTarget(At(1900, 500, 340, 190), screen), "not mostly off 
 var beside = new[] { At(400, 200, 200, 300), At(620, 200, 200, 300), At(400, 600, 200, 300) };
 Eq(-1, SpatialNav.Next(beside, At(20, 530, 200, 40), NavDirection.Right), "nothing level with it");
 Eq(0, SpatialNav.Beside(beside, At(20, 530, 200, 40), NavDirection.Right), "so the nearest poster");
+Eq(0, SpatialNav.Beside(new[] { At(10, 300, 220, 40), At(10, 80, 220, 40) }, At(260, 800, 180, 270), NavDirection.Left), "left from a row below the menu gets back to it");
 Eq(-1, SpatialNav.Beside(profiles, profiles[3], NavDirection.Right), "a poster doesn't leave its row for a corner button");
 Eq(At(1800, 500, 120, 190), At(1800, 500, 340, 190).Within(screen), "the box stays inside the app");
 Eq<ScreenRect?>(null, At(2000, 500, 340, 190).Within(screen), "or isn't drawn");
@@ -633,7 +634,9 @@ SeqEq(new[] { 1, 2 }, PageLayout.Pick(new PageItem[] { new(At(0, 200, 900, 300),
 SeqEq(new[] { 0 }, PageLayout.Pick(new PageItem[] { new(At(100, 100, 200, 300), area) }, screen), "a panel that opens");
 SeqEq(new[] { 1, 2 }, PageLayout.Pick(new PageItem[] { new(At(0, 0, 900, 500), area, Opens: false), new(At(100, 100, 200, 300), area, Opens: false), new(At(400, 100, 200, 300), area, Opens: false) }, screen), "an app that only has panels");
 SeqEq(new[] { 0, 1 }, PageLayout.Pick(new PageItem[] { new(At(100, 100, 1200, 400), link), new(At(100, 510, 150, 30), link) }, screen), "a link under a banner stays");
-// With display scaling at 150%, some apps report everything half as big again.
+// With display scaling at 150%, Plex reports everything half as big again. These are its own numbers, in a small window.
+var plexScale = PageLayout.ScaleOf(At(102, 69, 1228, 837), At(102, 69, 819, 558));
+Eq(true, Math.Abs(plexScale.Apply(At(120, 843, 585, 112)).Width - 390) < 1 && Math.Abs(plexScale.Apply(At(120, 843, 585, 112)).Left - 114) < 1, "Plex's More button");
 var scale = PageLayout.ScaleOf(At(0, 0, 2880, 1620), screen);
 Eq(At(100, 200, 300, 400), scale.Apply(At(150, 300, 450, 600)), "scaled back");
 Eq(PageScale.None, PageLayout.ScaleOf(screen, screen), "nothing to correct");
