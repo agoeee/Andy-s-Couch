@@ -590,6 +590,26 @@ using (var service = new BoxArtService(artDir, new HttpClient(new FakeWeb(url =>
 }
 Directory.Delete(artDir, true);
 
+// Pressing F when a video starts.
+var enter = new[] { "Pause", "Full screen" };
+var fs = new PlayerFullScreen();
+Eq(false, fs.Look(false, true, false, new[] { "Home" }), "no F while browsing");
+Eq(false, fs.Look(true, false, true, enter), "player just appeared");
+Eq(false, fs.Look(true, false, false, enter), "no F while typing");
+Eq(true, fs.Look(true, false, true, enter), "F once the player is there");
+Eq(false, fs.Look(true, false, true, enter), "F only once, so leaving full screen by hand sticks");
+Eq(false, fs.Look(false, false, true, Array.Empty<string>()), "controls hidden");
+Eq(false, fs.Look(true, false, true, enter), "still the same visit");
+fs.Look(false, true, true, new[] { "Home" });
+fs.Look(true, false, true, enter);
+Eq(true, fs.Look(true, false, true, enter), "F again for the next video");
+fs.Reset();
+fs.Look(true, false, true, new[] { "Exit full screen (f)" });
+Eq(false, fs.Look(true, false, true, enter), "already full screen");
+Eq(true, PlayerFullScreen.IsExitButton("Exit Fullscreen"), "exit button, one word");
+Eq(false, PlayerFullScreen.IsExitButton("Enter full screen"), "enter button");
+Eq(true, new AppConfig().FillScreenWithVideo, "scroll bar hidden by default");
+
 Console.WriteLine($"{passed} passed, {failed} failed");
 return failed == 0 ? 0 : 1;
 

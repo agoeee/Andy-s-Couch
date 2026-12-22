@@ -453,6 +453,22 @@ public static class AppWindows
     /// <summary>Modern Windows apps such as Apple Music, where the arrow keys already work.</summary>
     public static bool HandlesArrows(IntPtr hwnd) => ClassName(hwnd) == "WinUIDesktopWin32WindowClass";
 
+    /// <summary>True for a web app that runs inside Edge or Chrome, such as Netflix, or a website opened by the couch.</summary>
+    public static bool IsWebApp(IntPtr hwnd) =>
+        ClassName(hwnd).StartsWith("Chrome_WidgetWin_", StringComparison.Ordinal) && Identify(hwnd).IsHostedStoreApp;
+
+    /// <summary>How long ago the keyboard, mouse or remote was last used.</summary>
+    public static TimeSpan SinceInput()
+    {
+        var info = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf<LASTINPUTINFO>() };
+        return GetLastInputInfo(ref info) ? TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount - info.dwTime)) : TimeSpan.Zero;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct LASTINPUTINFO { public uint cbSize, dwTime; }
+
+    [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+
     public static void MoveCursor(int x, int y) => SetCursorPos(x, y);
 
     public static void Click(int x, int y)

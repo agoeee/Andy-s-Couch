@@ -1121,6 +1121,8 @@ public partial class MainWindow : Window
         var app = s is { IsGame: false } && !_presenting && !_curtain ? s.Window : IntPtr.Zero;
         Interlocked.Exchange(ref _appInFront, app);
         _navigator?.SetTarget(app != IntPtr.Zero && s!.ForTv && _config.ArrowsInApps && AppWindows.Foreground() == app && !AppWindows.HandlesArrows(app) ? app : IntPtr.Zero);
+        _navigator?.SetVideoTarget(app != IntPtr.Zero && s!.ForTv && _config.FullScreenStoreApps && _config.FillScreenWithVideo &&
+            AppWindows.Foreground() == app && AppWindows.IsWebApp(app) ? app : IntPtr.Zero);
         // Checked all the time because Redream goes back to the exact size whenever it's restored.
         if (s is not null && (s.IsGame || !_presenting) && IsRedream(s)) AppWindows.AvoidExactFullScreen(s.Window);
         // Wait until a window has finished going full screen: a second try would toggle it back.
@@ -1293,6 +1295,7 @@ public partial class MainWindow : Window
             _config.LaunchAtLogin = v;
         }));
         _settings.Add(Toggle("Full screen for apps", () => _config.FullScreenStoreApps, v => _config.FullScreenStoreApps = v));
+        _settings.Add(Toggle("Hide the scroll bar while a video plays", () => _config.FillScreenWithVideo, v => _config.FillScreenWithVideo = v));
         _settings.Add(Toggle("Remote arrows move a highlight in apps", () => _config.ArrowsInApps, v => _config.ArrowsInApps = v));
         _settings.Add(Toggle("Mute apps that aren't in front", () => _config.MuteHiddenApps, v => _config.MuteHiddenApps = v));
         _settings.Add(Toggle("Auto-hide the taskbar", () => _config.AutoHideTaskbar, v =>

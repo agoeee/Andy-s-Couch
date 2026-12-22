@@ -11,7 +11,7 @@ namespace AndysCouch.Platform;
 public sealed class RemoteKeys : IDisposable
 {
     public const int Enter = 0x0D, Escape = 0x1B, Left = 0x25, Up = 0x26, Right = 0x27, Down = 0x28, PageUp = 0x21, PageDown = 0x22,
-        Space = 0x20, Menu = 0x5D, Back = 0xA6;
+        Space = 0x20, Menu = 0x5D, Back = 0xA6, F = 0x46;
 
     const int WH_KEYBOARD_LL = 13, WM_KEYDOWN = 0x100, WM_SYSKEYDOWN = 0x104, WM_QUIT = 0x12;
     /// <summary>Marks keys sent by <see cref="Press"/>, so they aren't caught again.</summary>
