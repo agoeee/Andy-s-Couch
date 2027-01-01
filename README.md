@@ -133,6 +133,12 @@ For PCSX2:
 
 Box art is cached in `%AppData%\AndysCouch\art`. If something goes wrong, details are written to `%AppData%\AndysCouch\error.log` (the one before it is `error.log.old`).
 
+## More documentation
+
+- [How it works](docs/HOW-IT-WORKS.md): what happens when you open an app or game, and where to change things
+- [Building and releasing](docs/DEVELOPMENT.md): tests, automatic releases, and how updates reach the mini PC
+- [Settings file](docs/SETTINGS-FILE.md): every setting in `config.json`
+
 ## How it's put together
 
 ```
